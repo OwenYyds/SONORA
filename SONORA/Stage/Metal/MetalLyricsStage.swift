@@ -67,7 +67,11 @@ struct MetalLyricsView: View {
             timelineSeq: timelineSeq,
             discontinuity: true
         )
-        controller.updateOptions(pausedVisual: !player.isPlaying)
+        controller.updateOptions(
+            pausedVisual: !player.isPlaying,
+            topInsetPx: 150,
+            bottomInsetPx: 320
+        )
     }
 
     private func pushClock() {
@@ -80,6 +84,10 @@ struct MetalLyricsView: View {
             isPlaying: player.isPlaying,
             timelineSeq: timelineSeq
         )
-        controller.updateOptions(pausedVisual: !player.isPlaying)
+        controller.updateOptions(
+            pausedVisual: !player.isPlaying,
+            topInsetPx: 150,
+            bottomInsetPx: 320
+        )
     }
 }

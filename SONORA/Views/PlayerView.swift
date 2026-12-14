@@ -119,7 +119,20 @@ struct PlayerView: View {
     private var hasLyrics: Bool { lyrics.status == .loaded }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
+            // 歌词层铺满整屏，位于控件下方（不再被 420pt 的封面区域裁切）
+            if isPresented, showLyrics, revealLyrics {
+                MetalLyricsView(
+                    lyrics: lyrics,
+                    player: player,
+                    track: player.current,
+                    coverImage: backgroundImage
+                )
+                .ignoresSafeArea()
+                .transition(.opacity)
+            }
+
+            VStack(spacing: 0) {
                 Capsule()
                     .fill(Color.primary.opacity(0.3))
                     .frame(width: 36, height: 5)
@@ -159,8 +172,9 @@ struct PlayerView: View {
                     .padding(.top, 12)
 
             Spacer(minLength: 8)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(background)
         .offset(y: max(0, dragOffset))
         .gesture(
@@ -479,13 +493,8 @@ struct PlayerView: View {
     private var contentArea: some View {
         Group {
             if isPresented, showLyrics, revealLyrics {
-                // Metal 歌词舞台（120Hz 逐字扫光）
-                MetalLyricsView(
-                    lyrics: lyrics,
-                    player: player,
-                    track: player.current,
-                    coverImage: backgroundImage
-                )
+                // 歌词舞台已移到整屏层，这里留空保持布局高度
+                Color.clear
             } else {
                 Group {
                     if let namespace {
