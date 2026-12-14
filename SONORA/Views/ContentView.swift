@@ -499,6 +499,9 @@ struct SettingsView: View {
                 }
             }
         }
+        .overlay {
+            TipOverlay()
+        }
     }
 }
 
@@ -1639,6 +1642,12 @@ struct ChartsBoardBrowser: View {
                let selected = MusicPlatform(rawValue: value) {
                 platform = selected
             }
+            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_CHART"] == "1",
+               !DebugHooks.didAutoOpenChart,
+               let first = boards.first {
+                DebugHooks.didAutoOpenChart = true
+                selectedBoard = first
+            }
             #endif
         }
     }
@@ -1657,6 +1666,10 @@ struct ChartSongsSheet: View {
                         Button("关闭") { dismiss() }
                     }
                 }
+        }
+        // sheet 是独立层级，需要在本层再挂一次全局提示层
+        .overlay {
+            TipOverlay()
         }
     }
 }
@@ -1793,7 +1806,15 @@ struct ChartSongsView: View {
         .listStyle(.plain)
         .navigationTitle("\(board.platform.title) · \(board.name)")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task {
+            await load()
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["LX_AUTO_CHART_CONFIRM"] == "1", !tracks.isEmpty {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                TipCenter.shared.confirm("将下载该榜单中尚未下载的 \(tracks.count) 首歌曲", confirmTitle: "下载全部", destructive: false) {}
+            }
+            #endif
+        }
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistView(track: track)
                 .environmentObject(playlists)
