@@ -101,6 +101,8 @@ final class MetalLyricStageController: NSObject, MTKViewDelegate, UIGestureRecog
 
     // 曲目与状态
     private var currentTrackId: String = ""
+    /// 当前已加载歌词的曲目 id（供外部判断是否需要重新 loadTrack）
+    var loadedTrackID: String { currentTrackId }
     private var currentTrackDuration: Double = 180
     private var currentManualGlowTrackKey: String = ""
     private var lines: [MetalLyricLine] = []

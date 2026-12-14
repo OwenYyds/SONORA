@@ -265,7 +265,7 @@ struct PlayerOverlayHost: View {
                 .opacity(presentation.isPresented ? 1 : 0)
                 .offset(y: presentation.isPresented ? 0 : hiddenOffset)
                 .allowsHitTesting(presentation.isPresented)
-                .animation(.spring(response: 0.46, dampingFraction: 0.88), value: presentation.isPresented)
+                .animation(.easeOut(duration: 0.30), value: presentation.isPresented)
         }
     }
 }

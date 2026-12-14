@@ -17,7 +17,6 @@ struct MetalLyricsView: View {
 
     /// 用引用类型计数：60Hz 时钟推进不再触发 SwiftUI 重绘
     @State private var clock = MetalLyricsClock()
-    @State private var loadedTrackID = ""
 
     var body: some View {
         MetalLyricStageView(controller: controller)
@@ -25,7 +24,6 @@ struct MetalLyricsView: View {
             .opacity(isActive ? 1 : 0)
             .allowsHitTesting(isActive)
             .task(id: track?.id) {
-                loadedTrackID = ""
                 await prepare()
             }
             .onChange(of: isActive) { _, active in
@@ -58,27 +56,28 @@ struct MetalLyricsView: View {
     }
 
     private func prepare() async {
-        guard isActive, let track, loadedTrackID != track.id else { return }
-        // 等歌词加载完成
-        for _ in 0..<40 where lyrics.rawLyric.isEmpty && lyrics.rawWordLyric.isEmpty {
-            try? await Task.sleep(nanoseconds: 150_000_000)
-        }
-        guard isActive else { return }
-        let content = lyrics.rawLyric.isEmpty ? lyrics.rawWordLyric : lyrics.rawLyric
-        guard !content.isEmpty else { return }
+        guard isActive, let track else { return }
+        if controller.loadedTrackID != track.id {
+            // 等歌词加载完成
+            for _ in 0..<40 where lyrics.rawLyric.isEmpty && lyrics.rawWordLyric.isEmpty {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+            guard isActive else { return }
+            let content = lyrics.rawLyric.isEmpty ? lyrics.rawWordLyric : lyrics.rawLyric
+            guard !content.isEmpty else { return }
 
-        let palette = coverImage.map { ArtworkCacheActor.extractPalette(from: $0) } ?? .defaultDarkVelvet
-        controller.loadTrack(
-            id: track.id,
-            durationSec: max(1, player.duration),
-            coverDataUrl: nil,
-            lyricFormat: .lrc,
-            lyricContent: content,
-            translationLrc: lyrics.rawTranslation.isEmpty ? nil : lyrics.rawTranslation,
-            manualGlowTrackKey: track.id,
-            albumPalette: palette
-        )
-        loadedTrackID = track.id
+            let palette = coverImage.map { ArtworkCacheActor.extractPalette(from: $0) } ?? .defaultDarkVelvet
+            controller.loadTrack(
+                id: track.id,
+                durationSec: max(1, player.duration),
+                coverDataUrl: nil,
+                lyricFormat: .lrc,
+                lyricContent: content,
+                translationLrc: lyrics.rawTranslation.isEmpty ? nil : lyrics.rawTranslation,
+                manualGlowTrackKey: track.id,
+                albumPalette: palette
+            )
+        }
         clock.seq += 1
         controller.syncClock(
             trackKey: track.id,
@@ -97,7 +96,7 @@ struct MetalLyricsView: View {
     }
 
     private func pushClock() {
-        guard isActive, let track, loadedTrackID == track.id else { return }
+        guard isActive, let track, controller.loadedTrackID == track.id else { return }
         // 暂停时进度不变：跳过重复同步，避免 60Hz 空转
         let now = player.preciseTime
         let playing = player.isPlaying

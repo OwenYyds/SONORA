@@ -144,7 +144,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             // 歌词层铺满整屏，位于控件下方；播放页打开期间常驻挂载，仅切换可见性（避免重建 Metal 舞台）
-            if isPresented || isClosing, displayTrack != nil {
+            if displayTrack != nil {
                 MetalLyricsView(
                     controller: lyricController,
                     lyrics: lyrics,
