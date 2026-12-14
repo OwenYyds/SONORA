@@ -111,8 +111,11 @@ struct PlayerView: View {
 
     /// 歌词层是否真正显示：播放列表打开时让位
     private var lyricsLayerVisible: Bool {
-        isPresented && showLyrics && revealLyrics && !showQueue
+        // 关闭动画期间（isClosing）保持当前内容不变，避免淡出瞬间闪出封面
+        (isPresented || isClosing) && showLyrics && revealLyrics && !showQueue
     }
+    /// 正在执行关闭淡出动画：期间冻结页面内容
+    @State private var isClosing = false
     /// 展开动画期间先显示封面，保证与迷你播放器封面的视觉连续
     @State private var revealLyrics = false
     @State private var backgroundImage: UIImage?
@@ -135,7 +138,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             // 歌词层铺满整屏，位于控件下方；播放页打开期间常驻挂载，仅切换可见性（避免重建 Metal 舞台）
-            if isPresented, displayTrack != nil {
+            if isPresented || isClosing, displayTrack != nil {
                 MetalLyricsView(
                     controller: lyricController,
                     lyrics: lyrics,
@@ -224,6 +227,7 @@ struct PlayerView: View {
         .statusBarHidden(false)
         .onChange(of: isPresented) { _, presented in
             if presented {
+                isClosing = false
                 revealLyrics = false
                 Task {
                     try? await Task.sleep(nanoseconds: 420_000_000)
@@ -231,7 +235,14 @@ struct PlayerView: View {
                     revealLyrics = true
                 }
             } else {
-                revealLyrics = false
+                // 淡出期间冻结内容（保持歌词/封面不变），淡出结束后再复位
+                isClosing = true
+                Task {
+                    try? await Task.sleep(nanoseconds: 520_000_000)
+                    guard !isPresented else { return }
+                    isClosing = false
+                    revealLyrics = false
+                }
             }
         }
         .task(id: "\(displayTrack?.id ?? "")|\(isPresented)") {
