@@ -30,10 +30,9 @@ struct MetalLyricsView: View {
             }
             .onChange(of: isActive) { _, active in
                 controller.setLyricsLayerVisible(active)
+                controller.updateOptions(pausedVisual: !active)
                 if active {
                     Task { await prepare() }
-                } else {
-                    controller.updateOptions(pausedVisual: true)
                 }
                 pushClock()
             }
@@ -89,8 +88,9 @@ struct MetalLyricsView: View {
             timelineSeq: clock.seq,
             discontinuity: true
         )
+        // pausedVisual 表示「舞台不可见」而非「音乐暂停」：暂停播放时仍需静态显示歌词
         controller.updateOptions(
-            pausedVisual: !player.isPlaying,
+            pausedVisual: !isActive,
             topInsetPx: 150,
             bottomInsetPx: 320
         )
@@ -113,7 +113,7 @@ struct MetalLyricsView: View {
             timelineSeq: clock.seq
         )
         controller.updateOptions(
-            pausedVisual: !playing,
+            pausedVisual: !isActive,
             topInsetPx: 150,
             bottomInsetPx: 320
         )

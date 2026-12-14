@@ -210,9 +210,9 @@ struct ContentView: View {
             model.hasTrack = player.current != nil
             if player.current == nil { model.isCollapsed = false }
         }
-        .task(id: player.current?.id) {
+        .task(id: player.current?.id ?? player.lastPlayed?.id) {
             // 提前把封面放进内存缓存，迷你播放器 → 播放页的转场才不会闪白
-            guard let track = player.current else { return }
+            guard let track = player.current ?? player.lastPlayed else { return }
             if let url = track.imageURL {
                 _ = await CoverImageStore.shared.load(url)
             } else if track.platform == .kw, let url = await CoverService.shared.coverURL(for: track) {

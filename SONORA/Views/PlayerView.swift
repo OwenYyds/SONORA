@@ -127,15 +127,20 @@ struct PlayerView: View {
 
     private var hasLyrics: Bool { lyrics.status == .loaded }
 
+    /// 播放页显示的歌曲：正在播放优先，其次上次播放（占位状态）
+    private var displayTrack: MusicTrack? {
+        player.current ?? player.lastPlayed
+    }
+
     var body: some View {
         ZStack {
             // 歌词层铺满整屏，位于控件下方；播放页打开期间常驻挂载，仅切换可见性（避免重建 Metal 舞台）
-            if isPresented, player.current != nil || player.lastPlayed != nil {
+            if isPresented, displayTrack != nil {
                 MetalLyricsView(
                     controller: lyricController,
                     lyrics: lyrics,
                     player: player,
-                    track: player.current,
+                    track: displayTrack,
                     coverImage: backgroundImage,
                     isActive: lyricsLayerVisible
                 )
@@ -229,10 +234,10 @@ struct PlayerView: View {
                 revealLyrics = false
             }
         }
-        .task(id: "\(player.current?.id ?? "")|\(isPresented)") {
+        .task(id: "\(displayTrack?.id ?? "")|\(isPresented)") {
             // 播放页未展开时不做封面模糊 / 歌词加载，避免后台无谓开销
             guard isPresented else { return }
-            guard let track = player.current else {
+            guard let track = displayTrack else {
                 loadedTrackID = ""
                 backgroundImage = nil
                 blurredBackground = nil
