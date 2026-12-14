@@ -19,8 +19,7 @@ struct SearchView: View {
     @State private var errorMessage: String?
     @State private var searchToken = UUID()
     @State private var trackForPlaylist: MusicTrack?
-    @State private var showCharts = false
-    @State private var chartPath: [ChartBoard] = []
+
     @State private var showSettings = false
     @State private var scope: SearchScope = .songs
     @State private var playlistResults: [PlaylistResult] = []
@@ -31,7 +30,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $chartPath) {
+        NavigationStack {
             VStack(spacing: 0) {
                 // 搜索时才显示类型切换；默认显示排行榜卡片时隐藏
                 if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyResults || isSearching {
@@ -64,9 +63,6 @@ struct SearchView: View {
                     .accessibilityLabel("设置")
                 }
             }
-            .navigationDestination(for: ChartBoard.self) { board in
-                ChartSongsView(board: board)
-            }
             .searchable(
                 text: $keyword,
                 placement: .navigationBarDrawer(displayMode: .always),
@@ -91,13 +87,7 @@ struct SearchView: View {
                    let autoScope = SearchScope(rawValue: scopeValue) {
                     scope = autoScope
                 }
-                if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_CHARTS"] == "1" {
-                    showCharts = true
-                }
-                if ProcessInfo.processInfo.environment["LX_AUTO_PUSH_CHART"] == "1",
-                   let first = ChartService.shared.boards(for: .wy).first {
-                    chartPath = [first]
-                }
+
                 if results.isEmpty,
                    let text = ProcessInfo.processInfo.environment["LX_AUTO_SEARCH"],
                    !text.isEmpty,
@@ -151,14 +141,6 @@ struct SearchView: View {
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
-            }
-            .sheet(isPresented: $showCharts) {
-                ChartsView()
-                    .environmentObject(player)
-                    .environmentObject(coordinator)
-                    .environmentObject(downloads)
-                    .environmentObject(sources)
-                    .environmentObject(playlists)
             }
             .onChange(of: downloads.errorMessage) { _, value in
                 if let value, !value.isEmpty {

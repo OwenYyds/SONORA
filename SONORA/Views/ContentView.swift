@@ -1587,6 +1587,7 @@ struct AddToPlaylistView: View {
 /// 榜单浏览（平台切换 + 卡片网格），可嵌入搜索页空态或独立弹出
 struct ChartsBoardBrowser: View {
     @State private var platform: MusicPlatform = .wy
+    @State private var selectedBoard: ChartBoard?
 
     private var boards: [ChartBoard] { ChartService.shared.boards(for: platform) }
 
@@ -1607,7 +1608,9 @@ struct ChartsBoardBrowser: View {
                     spacing: 12
                 ) {
                     ForEach(Array(boards.enumerated()), id: \.element.id) { index, board in
-                        NavigationLink(value: board) {
+                        Button {
+                            selectedBoard = board
+                        } label: {
                             ChartBoardCard(board: board, index: index)
                         }
                         .buttonStyle(.plain)
@@ -1617,56 +1620,42 @@ struct ChartsBoardBrowser: View {
                 .padding(.bottom, 120)
             }
         }
+        // 榜单歌曲页以弹出窗口呈现，避免导航栈返回异常
+        .sheet(item: $selectedBoard) { board in
+            ChartSongsSheet(board: board)
+        }
         .task {
             #if DEBUG
             if let value = ProcessInfo.processInfo.environment["LX_AUTO_CHART_PLATFORM"],
                let selected = MusicPlatform(rawValue: value) {
                 platform = selected
             }
+            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_CHART"] == "1",
+               let first = boards.first {
+                selectedBoard = first
+            }
             #endif
         }
     }
 }
 
-struct ChartsView: View {
+/// 榜单歌曲页的弹出窗口容器（带关闭按钮）
+struct ChartSongsSheet: View {
+    let board: ChartBoard
     @Environment(\.dismiss) private var dismiss
-    @State private var platform: MusicPlatform = .wy
-    @State private var path: [ChartBoard] = []
-
-    private var boards: [ChartBoard] { ChartService.shared.boards(for: platform) }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            ChartsBoardBrowser()
-                .navigationDestination(for: ChartBoard.self) { board in
-                    ChartSongsView(board: board)
+        NavigationStack {
+            ChartSongsView(board: board)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("关闭") { dismiss() }
+                    }
                 }
-            .navigationTitle("音乐排行榜")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .task {
-                #if DEBUG
-                var debugPlatform = platform
-                if let value = ProcessInfo.processInfo.environment["LX_AUTO_CHART_PLATFORM"],
-                   let selected = MusicPlatform(rawValue: value) {
-                    platform = selected
-                    debugPlatform = selected
-                }
-                if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_CHART"] == "1",
-                   let first = ChartService.shared.boards(for: debugPlatform).first {
-                    path = [first]
-                }
-                #endif
-            }
         }
     }
 }
 
-/// 排行榜大卡片：接口没有榜单封面，用平台配色 + 排版做封面
 struct ChartBoardCard: View {
     let board: ChartBoard
     let index: Int
