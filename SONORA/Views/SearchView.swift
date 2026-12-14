@@ -53,9 +53,6 @@ struct SearchView: View {
             }
             .navigationTitle("音乐搜索")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: ChartBoard.self) { board in
-                ChartSongsView(board: board)
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -65,6 +62,9 @@ struct SearchView: View {
                     }
                     .accessibilityLabel("设置")
                 }
+            }
+            .navigationDestination(for: ChartBoard.self) { board in
+                ChartSongsView(board: board)
             }
             .searchable(
                 text: $keyword,

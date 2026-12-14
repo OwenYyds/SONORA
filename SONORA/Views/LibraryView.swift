@@ -178,6 +178,7 @@ struct LibraryView: View {
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var chrome: BottomChromeModel
 
+    @State private var showSettings = false
     private let cache = LibrarySnapshotCache()
 
     /// 由歌单与下载派生，带缓存：内容没变时不会重复构建
@@ -234,6 +235,19 @@ struct LibraryView: View {
             }
             .navigationTitle("媒体库")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("设置")
+                }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
+            }
             }
         }
     }
