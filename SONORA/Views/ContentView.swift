@@ -4,6 +4,13 @@ import SwiftUI
 @MainActor
 final class PlayerPresentationModel: ObservableObject {
     @Published var isPresented = false
+    /// 迷你播放器在屏幕坐标系中的位置：播放页展开/收起动画以此为起点
+    @Published var miniPlayerFrame: CGRect = .zero
+
+    func updateMiniPlayerFrame(_ frame: CGRect) {
+        guard frame.height > 1, abs(frame.minY - miniPlayerFrame.minY) > 0.5 || abs(frame.height - miniPlayerFrame.height) > 0.5 else { return }
+        miniPlayerFrame = frame
+    }
 }
 
 struct ContentView: View {
@@ -54,7 +61,10 @@ struct ContentView: View {
                 player: player,
                 coordinator: coordinator,
                 isPresented: $playerPresentation.isPresented,
-                namespace: playerNamespace
+                namespace: playerNamespace,
+                onFrameChange: { frame in
+                    playerPresentation.updateMiniPlayerFrame(frame)
+                }
             )
         }
         .overlay {
@@ -246,13 +256,16 @@ struct PlayerOverlayHost: View {
 
     var body: some View {
         if player.current != nil || player.lastPlayed != nil {
+            let frame = presentation.miniPlayerFrame
+            let hasFrame = frame.height > 1 && frame.minY > 0
+            // 收起态：页面顶部对齐 mini player 所在位置（向下平移 frame.minY），展开时从那里向上滑出
+            let hiddenOffset: CGFloat = hasFrame ? frame.minY : 110
+
             PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
-                // 从底部（迷你播放器位置）向上弹出；收起时向下收回迷你播放器位置
-                // 仅位移 + 透明度：缩放整页会让 Metal 歌词层每帧重采样，反而卡顿
                 .opacity(presentation.isPresented ? 1 : 0)
-                .offset(y: presentation.isPresented ? 0 : 110)
+                .offset(y: presentation.isPresented ? 0 : hiddenOffset)
                 .allowsHitTesting(presentation.isPresented)
-                .animation(.easeOut(duration: 0.30), value: presentation.isPresented)
+                .animation(.spring(response: 0.46, dampingFraction: 0.88), value: presentation.isPresented)
         }
     }
 }

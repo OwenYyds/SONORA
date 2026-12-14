@@ -9,6 +9,7 @@ struct MiniPlayerAccessoryView: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @Binding var isPresented: Bool
     var namespace: Namespace.ID
+    var onFrameChange: ((CGRect) -> Void)? = nil
 
     private var isCompact: Bool { placement == .inline }
 
@@ -71,6 +72,15 @@ struct MiniPlayerAccessoryView: View {
                 .foregroundStyle(.primary)
             }
             .padding(.horizontal, 12)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { onFrameChange?(proxy.frame(in: .global)) }
+                        .onChange(of: proxy.frame(in: .global)) { _, newValue in
+                            onFrameChange?(newValue)
+                        }
+                }
+            )
         }
     }
 }
