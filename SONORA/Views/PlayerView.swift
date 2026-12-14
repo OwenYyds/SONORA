@@ -122,6 +122,8 @@ struct PlayerView: View {
     }
     /// 正在执行关闭淡出动画：期间冻结页面内容
     @State private var isClosing = false
+    /// 播放页正在展开/收起：期间暂停 Metal 渲染，避免过渡动画掉帧
+    @State private var isTransitioning = false
     /// 展开动画期间先显示封面，保证与迷你播放器封面的视觉连续
     @State private var revealLyrics = false
     @State private var backgroundImage: UIImage?
@@ -151,7 +153,8 @@ struct PlayerView: View {
                     player: player,
                     track: displayTrack,
                     coverImage: backgroundImage,
-                    isActive: lyricsLayerVisible
+                    isActive: lyricsLayerVisible,
+                    pauseRendering: isTransitioning
                 )
                 .ignoresSafeArea()
             }
@@ -241,15 +244,22 @@ struct PlayerView: View {
                 dragOffset = 0
                 // 歌词已加载：立即显示歌词，不再先闪封面
                 revealLyrics = showLyrics
+                isTransitioning = true
+                Task {
+                    try? await Task.sleep(nanoseconds: 360_000_000)
+                    isTransitioning = false
+                }
             } else {
                 // 淡出期间冻结内容（保持歌词/封面不变），淡出结束后再复位
                 isClosing = true
+                isTransitioning = true
                 Task {
                     try? await Task.sleep(nanoseconds: 520_000_000)
                     guard !isPresented else { return }
                     isClosing = false
                     revealLyrics = false
                     dragOffset = 0
+                    isTransitioning = false
                 }
             }
         }

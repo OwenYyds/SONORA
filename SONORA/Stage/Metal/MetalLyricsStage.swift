@@ -14,6 +14,8 @@ struct MetalLyricsView: View {
     let coverImage: UIImage?
     /// 歌词层当前是否可见（播放页切到封面/待播清单时为 false）
     let isActive: Bool
+    /// 播放页正在做展开/收起动画：暂停 Metal 渲染，避免和过渡动画抢 GPU
+    var pauseRendering: Bool = false
 
     /// 用引用类型计数：60Hz 时钟推进不再触发 SwiftUI 重绘
     @State private var clock = MetalLyricsClock()
@@ -28,11 +30,15 @@ struct MetalLyricsView: View {
             }
             .onChange(of: isActive) { _, active in
                 controller.setLyricsLayerVisible(active)
-                controller.updateOptions(pausedVisual: !active)
+                controller.updateOptions(pausedVisual: !active || pauseRendering)
                 if active {
                     Task { await prepare() }
                 }
                 pushClock()
+            }
+            .onChange(of: pauseRendering) { _, paused in
+                controller.updateOptions(pausedVisual: !isActive || paused)
+                if !paused { pushClock() }
             }
             // 60Hz 细粒度时钟：让逐字扫光跟得上实际演唱
             .onReceive(Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()) { _ in
@@ -89,7 +95,7 @@ struct MetalLyricsView: View {
         )
         // pausedVisual 表示「舞台不可见」而非「音乐暂停」：暂停播放时仍需静态显示歌词
         controller.updateOptions(
-            pausedVisual: !isActive,
+            pausedVisual: !isActive || pauseRendering,
             topInsetPx: 150,
             bottomInsetPx: 320
         )
@@ -112,7 +118,7 @@ struct MetalLyricsView: View {
             timelineSeq: clock.seq
         )
         controller.updateOptions(
-            pausedVisual: !isActive,
+            pausedVisual: !isActive || pauseRendering,
             topInsetPx: 150,
             bottomInsetPx: 320
         )
