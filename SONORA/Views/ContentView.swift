@@ -1163,6 +1163,7 @@ struct PlaylistDetailView: View {
 
     @State private var query = ""
     @State private var sortOption: PlaylistSortOption = .added
+    @State private var showDownloadConfirm = false
 
     private var playlist: UserPlaylist? { store.playlist(id: playlistID) }
 
@@ -1248,6 +1249,21 @@ struct PlaylistDetailView: View {
         }
         .navigationTitle(playlist?.name ?? "歌单")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("下载全部歌曲", isPresented: $showDownloadConfirm, titleVisibility: .visible) {
+            Button("下载全部（\(tracks.filter { !downloads.isDownloaded($0) }.count) 首）") {
+                downloadAll()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将下载该歌单中尚未下载的歌曲")
+        }
+        .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["LX_AUTO_DOWNLOAD_CONFIRM"] == "1" {
+                showDownloadConfirm = true
+            }
+            #endif
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -1357,7 +1373,7 @@ struct PlaylistDetailView: View {
                     systemImage: allDownloaded ? "checkmark" : "arrow.down",
                     size: 52
                 ) {
-                    downloadAll()
+                    if !allDownloaded { showDownloadConfirm = true }
                 }
                 .accessibilityLabel(allDownloaded ? "已全部下载" : "下载全部")
             }
@@ -1758,6 +1774,7 @@ struct ChartSongsView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var trackForPlaylist: MusicTrack?
+    @State private var showDownloadConfirm = false
 
     private var allDownloaded: Bool {
         !tracks.isEmpty && tracks.allSatisfy { isDownloaded($0) }
@@ -1784,6 +1801,14 @@ struct ChartSongsView: View {
         .listStyle(.plain)
         .navigationTitle("\(board.platform.title) · \(board.name)")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("下载全部歌曲", isPresented: $showDownloadConfirm, titleVisibility: .visible) {
+            Button("下载全部（\(tracks.filter { !isDownloaded($0) }.count) 首）") {
+                downloadAll()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将下载该榜单中尚未下载的歌曲")
+        }
         .task { await load() }
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistView(track: track)
@@ -1840,7 +1865,7 @@ struct ChartSongsView: View {
                 .accessibilityLabel("播放")
 
                 glassCircleButton(systemImage: allDownloaded ? "checkmark" : "arrow.down", size: 52) {
-                    downloadAll()
+                    if !allDownloaded { showDownloadConfirm = true }
                 }
                 .accessibilityLabel(allDownloaded ? "已全部下载" : "下载全部")
             }
