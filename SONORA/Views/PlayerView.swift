@@ -168,8 +168,12 @@ struct PlayerView: View {
                 progressBlock
                     .padding(.horizontal, 16)
 
+                // 音质 + 来源徽章（位于进度条与播放/暂停控件之间）
+                qualitySourceBadge
+                    .padding(.top, 10)
+
                 controls
-                    .padding(.top, 12)
+                    .padding(.top, 8)
 
                 volumeBlock
                     .padding(.horizontal, 16)
@@ -392,9 +396,6 @@ struct PlayerView: View {
                 }
 
                 Section {
-                    if let track = player.current {
-                        Text("\(track.platform.title) · \(player.currentQuality?.rawValue ?? "-")")
-                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -404,6 +405,47 @@ struct PlayerView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    /// 音质 + 来源徽章
+    @ViewBuilder
+    private var qualitySourceBadge: some View {
+        if let track = player.current ?? player.lastPlayed {
+            let quality = player.currentQuality ?? track.qualityOptions.last ?? .k128
+            HStack(spacing: 5) {
+                Image(systemName: Self.qualitySymbol(quality))
+                    .font(.system(size: 11, weight: .semibold))
+                Text(Self.qualityLabel(quality))
+                    .font(.system(size: 12, weight: .semibold))
+                Text("·")
+                    .font(.system(size: 12, weight: .semibold))
+                    .opacity(0.6)
+                Text(track.platform.title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(.primary.opacity(0.72))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(Self.qualityLabel(quality)) \(track.platform.title)")
+        }
+    }
+
+    private static func qualityLabel(_ quality: AudioQuality) -> String {
+        switch quality {
+        case .flac24bit: return "Hi-Res 无损"
+        case .flac: return "无损"
+        case .k320: return "高品质"
+        case .k128: return "标准"
+        }
+    }
+
+    private static func qualitySymbol(_ quality: AudioQuality) -> String {
+        switch quality {
+        case .flac24bit, .flac: return "waveform"
+        case .k320, .k128: return "music.note"
         }
     }
 
