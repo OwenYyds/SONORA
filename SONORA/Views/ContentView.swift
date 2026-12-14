@@ -248,11 +248,11 @@ struct PlayerOverlayHost: View {
         if player.current != nil || player.lastPlayed != nil {
             PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
                 // 从底部（迷你播放器位置）向上弹出；收起时向下收回迷你播放器位置
+                // 仅位移 + 透明度：缩放整页会让 Metal 歌词层每帧重采样，反而卡顿
                 .opacity(presentation.isPresented ? 1 : 0)
-                .scaleEffect(presentation.isPresented ? 1 : 0.94, anchor: .bottom)
-                .offset(y: presentation.isPresented ? 0 : 120)
+                .offset(y: presentation.isPresented ? 0 : 110)
                 .allowsHitTesting(presentation.isPresented)
-                .animation(.spring(response: 0.46, dampingFraction: 0.88), value: presentation.isPresented)
+                .animation(.easeOut(duration: 0.30), value: presentation.isPresented)
         }
     }
 }

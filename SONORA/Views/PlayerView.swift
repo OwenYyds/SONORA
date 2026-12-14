@@ -228,12 +228,8 @@ struct PlayerView: View {
         .onChange(of: isPresented) { _, presented in
             if presented {
                 isClosing = false
-                revealLyrics = false
-                Task {
-                    try? await Task.sleep(nanoseconds: 420_000_000)
-                    // 不用动画插入 Metal 歌词层：动画 opacity 的 MTKView 每帧重合成会明显卡顿
-                    revealLyrics = true
-                }
+                // 歌词已加载：立即显示歌词，不再先闪封面
+                revealLyrics = showLyrics
             } else {
                 // 淡出期间冻结内容（保持歌词/封面不变），淡出结束后再复位
                 isClosing = true
@@ -244,6 +240,12 @@ struct PlayerView: View {
                     revealLyrics = false
                 }
             }
+        }
+        .task(id: displayTrack?.id) {
+            // 预热 Metal 歌词舞台（MTKView + 渲染管线），打开播放页时不再现创建
+            guard displayTrack != nil else { return }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            _ = lyricController.makeOrReuseMTKView()
         }
         .task(id: "\(displayTrack?.id ?? "")|\(isPresented)") {
             // 播放页未展开时不做封面模糊 / 歌词加载，避免后台无谓开销
@@ -265,9 +267,8 @@ struct PlayerView: View {
             blurredBackground = await Self.makeBlurredBackground(from: backgroundImage)
             await lyrics.load(track: track, source: sources)
             // 默认：有歌词显示歌词，没有歌词显示封面
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showLyrics = (lyrics.status == .loaded)
-            }
+            showLyrics = (lyrics.status == .loaded)
+            if showLyrics, isPresented { revealLyrics = true }
         }
         .task {
             #if DEBUG
