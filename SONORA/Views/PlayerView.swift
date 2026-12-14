@@ -108,6 +108,11 @@ struct PlayerView: View {
     @State private var showQueue = false
     @State private var trackForPlaylist: MusicTrack?
     @State private var showLyrics = false
+
+    /// 歌词层是否真正显示：播放列表打开时让位
+    private var lyricsLayerVisible: Bool {
+        isPresented && showLyrics && revealLyrics && !showQueue
+    }
     /// 展开动画期间先显示封面，保证与迷你播放器封面的视觉连续
     @State private var revealLyrics = false
     @State private var backgroundImage: UIImage?
@@ -121,7 +126,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             // 歌词层铺满整屏，位于控件下方（不再被 420pt 的封面区域裁切）
-            if isPresented, showLyrics, revealLyrics {
+            if lyricsLayerVisible {
                 MetalLyricsView(
                     lyrics: lyrics,
                     player: player,
@@ -174,6 +179,7 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.colorScheme, lyricsLayerVisible ? .dark : colorScheme)
         }
         .background(background)
         .offset(y: max(0, dragOffset))
@@ -301,8 +307,8 @@ struct PlayerView: View {
             }
             // 歌词模式下压暗背景，保证白色歌词可读（和 Apple Music 一致）
             Color.black
-                .opacity(showLyrics ? (colorScheme == .dark ? 0.28 : 0.52) : 0)
-                .animation(.easeInOut(duration: 0.25), value: showLyrics)
+                .opacity(lyricsLayerVisible ? (colorScheme == .dark ? 0.28 : 0.52) : 0)
+                .animation(.easeInOut(duration: 0.25), value: lyricsLayerVisible)
 
             LinearGradient(
                 stops: [
@@ -492,7 +498,7 @@ struct PlayerView: View {
 
     private var contentArea: some View {
         Group {
-            if isPresented, showLyrics, revealLyrics {
+            if lyricsLayerVisible {
                 // 歌词舞台已移到整屏层，这里留空保持布局高度
                 Color.clear
             } else {
