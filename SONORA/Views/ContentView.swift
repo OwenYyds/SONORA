@@ -358,16 +358,12 @@ struct SettingsView: View {
 
                 } header: {
                     Text("音源")
-                } footer: {
-                    Text("链接导入的音源会在启动时自动检查更新。")
                 }
 
                 Section {
                     Toggle("显示歌词翻译", isOn: $showLyricTranslation)
                 } header: {
                     Text("歌词")
-                } footer: {
-                    Text("关闭后只显示原文歌词。")
                 }
 
                 Section {
@@ -379,8 +375,6 @@ struct SettingsView: View {
                     .pickerStyle(.menu)
                 } header: {
                     Text("播放")
-                } footer: {
-                    Text("不可用时自动降级到最高可用音质。")
                 }
 
                 Section {
@@ -392,8 +386,6 @@ struct SettingsView: View {
                     .pickerStyle(.menu)
                 } header: {
                     Text("下载")
-                } footer: {
-                    Text("下载文件保存在 App 内，删除 App 才会清空。")
                 }
 
                 Section {
@@ -431,8 +423,6 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("LX 数据同步")
-                } footer: {
-                    Text("本机没有歌单时拉取远端；已有歌单时合并后回传。")
                 }
                 .id("syncSection")
 
@@ -450,16 +440,11 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("缓存")
-                } footer: {
-                    Text("清除后下次播放重新请求。")
                 }
 
                 Section("关于") {
                     LabeledContent("名称", value: "SONORA")
                     LabeledContent("版本", value: Self.appVersion)
-                    Text("个人自签版，仅供自己使用。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -697,11 +682,7 @@ struct DownloadsView: View {
     var body: some View {
         Group {
             if downloads.records.isEmpty {
-                ContentUnavailableView(
-                    "还没有下载",
-                    systemImage: "arrow.down.circle",
-                    description: Text("在搜索结果或播放页点下载，离线也能听")
-                )
+                ContentUnavailableView("还没有下载", systemImage: "arrow.down.circle")
             } else if filteredRecords.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
@@ -999,11 +980,7 @@ struct PlaylistsView: View {
     var body: some View {
         Group {
             if store.playlists.isEmpty {
-                ContentUnavailableView(
-                    "还没有歌单",
-                    systemImage: "music.note.list",
-                    description: Text("点右上角 + 新建，再从搜索结果添加歌曲")
-                )
+                ContentUnavailableView("还没有歌单", systemImage: "music.note.list")
             } else if filteredPlaylists.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
@@ -1193,11 +1170,7 @@ struct PlaylistDetailView: View {
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
             } else {
-                ContentUnavailableView(
-                    "歌单还是空的",
-                    systemImage: "music.note.list",
-                    description: Text("在搜索结果长按或播放页点收藏，添加歌曲")
-                )
+                ContentUnavailableView("歌单还是空的", systemImage: "music.note.list")
             }
         }
         .navigationTitle(playlist?.name ?? "歌单")

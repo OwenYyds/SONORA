@@ -43,8 +43,7 @@ struct SourcesView: View {
                     } else {
                         ContentUnavailableView(
                             "还没有音源",
-                            systemImage: "antenna.radiowaves.left.and.right",
-                            description: Text("导入 LX 自定义音源 .js 文件后即可播放")
+                            systemImage: "antenna.radiowaves.left.and.right"
                         )
                     }
                 }
@@ -109,17 +108,6 @@ struct SourcesView: View {
                     .disabled(!isValidSourceURL || sources.isLoading)
                 } header: {
                     Text("通过链接导入")
-                } footer: {
-                    Text("链接和 key 只保存在本机 App 容器，不会写入工程。导入新音源会自动替换当前音源。")
-                }
-
-                Section("说明") {
-                    Text("音源只在本地 JavaScriptCore 中运行，仅暴露网络、MD5/AES/RSA 和定时器桥。请只导入你信任、并拥有合法使用权的脚本。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("搜索使用 KW/KG 内置接口；播放地址由你的音源提供。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
             }
 

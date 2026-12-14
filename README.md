@@ -69,8 +69,8 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 </tr>
 <tr>
 <td align="center"><img src="docs/screenshots/library-songs.jpg" width="240"><br><sub>歌曲（含下载标记）</sub></td>
-<td align="center"><img src="docs/screenshots/library-artists.jpg" width="240"><br><sub>歌手</sub></td>
-<td align="center"><img src="docs/screenshots/settings.jpg" width="240"><br><sub>设置 / 音源</sub></td>
+<td align="center"><img src="docs/screenshots/settings.jpg" width="240"><br><sub>设置</sub></td>
+<td align="center"><img src="docs/screenshots/sources.jpg" width="240"><br><sub>音源</sub></td>
 </tr>
 </table>
 

@@ -358,11 +358,7 @@ struct LibrarySongsView: View {
     var body: some View {
         Group {
             if snapshot.songs.isEmpty {
-                ContentUnavailableView(
-                    "媒体库还没有歌曲",
-                    systemImage: "music.note",
-                    description: Text("在搜索结果里添加到歌单或下载后，会出现在这里")
-                )
+                ContentUnavailableView("媒体库还没有歌曲", systemImage: "music.note")
             } else if filtered.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
