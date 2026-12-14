@@ -119,6 +119,8 @@ struct PlayerView: View {
     /// 预先算好的模糊背景（40x40 小图放大），比实时 .blur(radius:55) 便宜很多
     @State private var blurredBackground: UIImage?
     @StateObject private var lyrics = LyricsController()
+    /// 歌词舞台控制器：由播放页常驻持有，切换歌词/封面/待播清单时不销毁重建
+    @State private var lyricController = MetalLyricStageController()
     /// 已加载封面/歌词的歌曲 id：重复打开播放页时不重置，避免闪白
     @State private var loadedTrackID = ""
     @Environment(\.colorScheme) private var colorScheme
@@ -127,16 +129,17 @@ struct PlayerView: View {
 
     var body: some View {
         ZStack {
-            // 歌词层铺满整屏，位于控件下方（不再被 420pt 的封面区域裁切）
-            if lyricsLayerVisible {
+            // 歌词层铺满整屏，位于控件下方；播放页打开期间常驻挂载，仅切换可见性（避免重建 Metal 舞台）
+            if isPresented, player.current != nil || player.lastPlayed != nil {
                 MetalLyricsView(
+                    controller: lyricController,
                     lyrics: lyrics,
                     player: player,
                     track: player.current,
-                    coverImage: backgroundImage
+                    coverImage: backgroundImage,
+                    isActive: lyricsLayerVisible
                 )
                 .ignoresSafeArea()
-                .transition(.opacity)
             }
 
             VStack(spacing: 0) {
@@ -533,7 +536,8 @@ struct PlayerView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             guard hasLyrics else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { showLyrics.toggle() }
+            // 直接切换，不做透明度动画：Metal 歌词层常驻，动画 opacity 会每帧重合成
+            showLyrics.toggle()
         }
     }
 
@@ -610,7 +614,7 @@ struct PlayerView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
             bottomButton(systemImage: "list.bullet", enabled: true, highlighted: showQueue) {
-                withAnimation(.easeInOut(duration: 0.2)) { showQueue.toggle() }
+                showQueue.toggle()
             }
         }
         .padding(.horizontal, 40)
