@@ -1163,8 +1163,7 @@ struct PlaylistDetailView: View {
 
     @State private var query = ""
     @State private var sortOption: PlaylistSortOption = .added
-    @State private var showSearch = false
-    @State private var lastScrollOffset: CGFloat = 0
+    @State private var showSearch = true
 
     private var playlist: UserPlaylist? { store.playlist(id: playlistID) }
 
@@ -1239,20 +1238,14 @@ struct PlaylistDetailView: View {
                     }
                 }
                 .listStyle(.plain)
-                // 向上滑动（内容前进）显示搜索框，向下滑动 / 回到顶部隐藏
+                // 向下滑回到顶部时显示搜索框；向上滑离顶部时隐藏
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     geometry.contentOffset.y
-                } action: { oldValue, newValue in
+                } action: { _, newValue in
                     guard query.isEmpty else { return }
-                    // 向上滑动（内容前进，offset 增大且离开顶部）才显示
-                    if newValue > oldValue + 6, newValue > 16 {
-                        if !showSearch {
-                            withAnimation(.easeInOut(duration: 0.2)) { showSearch = true }
-                        }
-                    } else if newValue < oldValue - 6 || newValue <= 8 {
-                        if showSearch {
-                            withAnimation(.easeInOut(duration: 0.2)) { showSearch = false }
-                        }
+                    let atTop = newValue <= 8
+                    if atTop != showSearch {
+                        withAnimation(.easeInOut(duration: 0.2)) { showSearch = atTop }
                     }
                 }
                 }
