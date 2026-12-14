@@ -198,9 +198,9 @@ struct PlayerView: View {
                     }
                 }
         )
-        .overlay(alignment: .top) {
+        .overlay {
+            // 全局规则：tips / 确认框统一显示在屏幕居中偏上
             TipOverlay()
-                .padding(.top, 54)
         }
         .overlay(alignment: .top) {
             if let message = coordinator.transientMessage {

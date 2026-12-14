@@ -76,21 +76,30 @@ final class TipCenter: ObservableObject {
     }
 }
 
-/// 底部 tips 视图，挂在根视图上
+/// 全局 tips / 确认框：统一显示在屏幕居中偏上位置
 struct TipOverlay: View {
     @ObservedObject private var center = TipCenter.shared
 
+    /// 全局位置规则：居中偏上（屏幕高度的 38% 处）
+    static let verticalAnchorRatio: CGFloat = 0.38
+
     var body: some View {
-        VStack {
-            if let tip = center.current {
-                content(tip)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+        GeometryReader { proxy in
+            ZStack {
+                if let tip = center.current {
+                    content(tip)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: 420)
+                        .position(
+                            x: proxy.size.width / 2,
+                            y: proxy.size.height * Self.verticalAnchorRatio
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: center.current?.id)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: center.current?.id)
         .allowsHitTesting(center.current != nil)
     }
 
