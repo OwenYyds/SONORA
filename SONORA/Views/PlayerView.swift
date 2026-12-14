@@ -328,14 +328,14 @@ struct PlayerView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            TrackCover(track: player.current ?? placeholderTrack, size: 56, cornerRadius: 6)
+            TrackCover(track: player.current ?? player.lastPlayed ?? placeholderTrack, size: 56, cornerRadius: 6)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(player.current?.name ?? "未在播放")
+                Text((player.current ?? player.lastPlayed)?.name ?? "未在播放")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(player.current?.singer ?? "")
+                Text((player.current ?? player.lastPlayed)?.singer ?? "")
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -505,14 +505,14 @@ struct PlayerView: View {
                 Group {
                     if let namespace {
                         TrackCover(
-                            track: player.current ?? placeholderTrack,
+                            track: player.current ?? player.lastPlayed ?? placeholderTrack,
                             size: 300,
                             cornerRadius: AM.largeCoverCorner
                         )
                         .matchedGeometryEffect(id: "nowPlayingCover", in: namespace, isSource: isPresented)
                     } else {
                         TrackCover(
-                            track: player.current ?? placeholderTrack,
+                            track: player.current ?? player.lastPlayed ?? placeholderTrack,
                             size: 300,
                             cornerRadius: AM.largeCoverCorner
                         )
@@ -562,7 +562,11 @@ struct PlayerView: View {
                     .contentShape(Rectangle())
             }
             Button {
-                player.toggle()
+                if player.current != nil {
+                    player.toggle()
+                } else if let last = player.lastPlayed {
+                    Task { await coordinator.play(track: last, queue: [last]) }
+                }
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 44))

@@ -16,8 +16,6 @@ struct MiniPlayerAccessoryView: View {
         if let track = player.current ?? player.lastPlayed {
             HStack(spacing: isCompact ? 8 : 10) {
                 Button {
-                    // 没有正在播放的歌时只是占位，不进入播放页
-                    guard player.current != nil else { return }
                     isPresented = true
                 } label: {
                     HStack(spacing: isCompact ? 8 : 10) {
@@ -43,10 +41,14 @@ struct MiniPlayerAccessoryView: View {
                 }
                 .buttonStyle(.plain)
 
-                if player.current != nil {
                 HStack(spacing: isCompact ? 2 : 4) {
                     Button {
-                        player.toggle()
+                        if player.current != nil {
+                            player.toggle()
+                        } else if let last = player.lastPlayed {
+                            // 占位状态：点播放就用上次的歌曲开始播放
+                            Task { await coordinator.play(track: last, queue: [last]) }
+                        }
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: isCompact ? 16 : 17, weight: .semibold))
@@ -68,7 +70,6 @@ struct MiniPlayerAccessoryView: View {
                     }
                 }
                 .foregroundStyle(.primary)
-                }
             }
             .padding(.horizontal, 12)
         }

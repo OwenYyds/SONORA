@@ -46,7 +46,7 @@ struct ContentView: View {
         }
         .overlay {
             // 播放页放在 overlay 里，避免 ignoresSafeArea 的背景撑大布局
-            if player.current != nil {
+            if player.current != nil || player.lastPlayed != nil {
                 PlayerView(namespace: playerNamespace, isPresented: $model.showPlayer)
                     .opacity(model.showPlayer ? 1 : 0)
                     .allowsHitTesting(model.showPlayer)
@@ -132,7 +132,8 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.22), value: coordinator.transientMessage)
         .onChange(of: player.current?.id) { _, _ in
             #if DEBUG
-            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_PLAYER"] == "1", player.current != nil {
+            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_PLAYER"] == "1",
+               player.current != nil || player.lastPlayed != nil {
                 model.showPlayer = true
             }
             #endif
@@ -195,7 +196,7 @@ struct ContentView: View {
             if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_PLAYER"] == "1" {
                 // 已经处于播放状态时也打开播放页（用于验证转场动画）
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if player.current != nil, !model.showPlayer {
+                if player.current != nil || player.lastPlayed != nil, !model.showPlayer {
                     model.showPlayer = true
                 }
             }
