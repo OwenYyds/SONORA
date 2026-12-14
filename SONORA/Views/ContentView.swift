@@ -22,7 +22,8 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: tabSelection) {
-            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
+            // role: .search —— 系统会把搜索做成独立按钮，Tab 栏收起后仍留在最右侧
+            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 tabRoot(.search)
                     .id(model.rootToken(for: .search))
             }
