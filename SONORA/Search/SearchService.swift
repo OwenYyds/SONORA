@@ -589,7 +589,7 @@ final class ChartService {
         session = URLSession(configuration: configuration)
     }
 
-    static let chartPlatforms: [MusicPlatform] = [.kw, .kg, .tx, .wy]
+    static let chartPlatforms: [MusicPlatform] = [.wy, .tx, .kw, .kg]
 
     func boards(for platform: MusicPlatform) -> [ChartBoard] {
         switch platform {

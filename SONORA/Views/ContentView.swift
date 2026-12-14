@@ -1308,7 +1308,7 @@ struct AddToPlaylistView: View {
 
 /// 榜单浏览（平台切换 + 卡片网格），可嵌入搜索页空态或独立弹出
 struct ChartsBoardBrowser: View {
-    @State private var platform: MusicPlatform = .kw
+    @State private var platform: MusicPlatform = .wy
 
     private var boards: [ChartBoard] { ChartService.shared.boards(for: platform) }
 
@@ -1352,7 +1352,7 @@ struct ChartsBoardBrowser: View {
 
 struct ChartsView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var platform: MusicPlatform = .kw
+    @State private var platform: MusicPlatform = .wy
     @State private var path: [ChartBoard] = []
 
     private var boards: [ChartBoard] { ChartService.shared.boards(for: platform) }
