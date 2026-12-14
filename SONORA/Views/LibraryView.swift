@@ -222,6 +222,12 @@ struct LibraryView: View {
                     }
 
                     NavigationLink {
+                        DownloadsView()
+                    } label: {
+                        rowLabel("arrow.down.to.line", Color(red: 0.25, green: 0.65, blue: 0.45), "已下载")
+                    }
+
+                    NavigationLink {
                         DownloadManagerView()
                     } label: {
                         rowLabel("arrow.down.circle", Color(red: 0.25, green: 0.65, blue: 0.45), "下载管理")

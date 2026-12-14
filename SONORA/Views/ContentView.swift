@@ -825,6 +825,15 @@ struct DownloadManagerView: View {
     }
 }
 
+enum DownloadSortOption: String, CaseIterable, Identifiable {
+    case recent = "最近下载"
+    case name = "按歌名"
+    case artist = "按歌手"
+    case quality = "按音质"
+
+    var id: String { rawValue }
+}
+
 struct DownloadsView: View {
     @EnvironmentObject private var chrome: BottomChromeModel
     @EnvironmentObject private var downloads: DownloadManager
@@ -832,11 +841,28 @@ struct DownloadsView: View {
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @State private var query = ""
     @State private var trackForPlaylist: MusicTrack?
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var sortOption: DownloadSortOption = .recent
 
     private var filteredRecords: [DownloadRecord] {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return downloads.records }
-        return downloads.records.filter {
-            LibrarySearch.matches(query, fields: [$0.name, $0.singer, $0.quality])
+        let keyword = query.trimmingCharacters(in: .whitespaces)
+        var list = downloads.records
+        if !keyword.isEmpty {
+            list = list.filter {
+                LibrarySearch.matches(keyword, fields: [$0.name, $0.singer, $0.quality])
+            }
+        }
+        switch sortOption {
+        case .recent:
+            return list
+        case .name:
+            return list.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+        case .artist:
+            return list.sorted { $0.singer.localizedCompare($1.singer) == .orderedAscending }
+        case .quality:
+            let order: [String: Int] = ["flac24bit": 4, "flac": 3, "320k": 2, "128k": 1]
+            return list.sorted { (order[$0.quality] ?? 0) > (order[$1.quality] ?? 0) }
         }
     }
 
@@ -852,27 +878,106 @@ struct DownloadsView: View {
                 ContentUnavailableView.search(text: query)
             } else {
                 List {
-                    Section {
-                        AMPlayShuffleBar(
-                            isEnabled: !filteredRecords.isEmpty,
-                            onPlay: { playAll(filteredRecords) },
-                            onShuffle: { shuffleAll(filteredRecords) }
-                        )
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                    if !isSelecting {
+                        Section {
+                            AMPlayShuffleBar(
+                                isEnabled: !filteredRecords.isEmpty,
+                                onPlay: { playAll(filteredRecords) },
+                                onShuffle: { shuffleAll(filteredRecords) }
+                            )
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                        }
                     }
 
                     ForEach(filteredRecords) { record in
-                        row(record)
+                        if isSelecting {
+                            Button {
+                                toggleSelection(record.id)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: selectedIDs.contains(record.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(selectedIDs.contains(record.id) ? AM.accent : Color.secondary)
+                                    rowLabel(record)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            row(record)
+                        }
                     }
                     .onDelete(perform: downloads.remove)
                 }
                 .listStyle(.plain)
+                .safeAreaInset(edge: .bottom) {
+                    if isSelecting {
+                        selectionBar
+                    }
+                }
             }
         }
         .navigationTitle("已下载")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索已下载歌曲")
+        .toolbar {
+            if isSelecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(selectedIDs.count == filteredRecords.count ? "取消全选" : "全选") {
+                        if selectedIDs.count == filteredRecords.count {
+                            selectedIDs.removeAll()
+                        } else {
+                            selectedIDs = Set(filteredRecords.map(\.id))
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") {
+                        isSelecting = false
+                        selectedIDs.removeAll()
+                    }
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Section("排序方式") {
+                            ForEach(DownloadSortOption.allCases) { option in
+                                Button {
+                                    sortOption = option
+                                } label: {
+                                    if sortOption == option {
+                                        Label(option.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(option.rawValue)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            selectedIDs.removeAll()
+                            isSelecting = true
+                        } label: {
+                            Label("选择歌曲", systemImage: "checkmark.circle")
+                        }
+                        Button(role: .destructive) {
+                            TipCenter.shared.confirm(
+                                "确定删除全部 \(downloads.records.count) 首已下载歌曲？",
+                                confirmTitle: "删除全部"
+                            ) {
+                                downloads.removeAll()
+                            }
+                        } label: {
+                            Label("删除全部", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("管理已下载")
+                }
+            }
+        }
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistView(track: track)
         }
@@ -889,6 +994,55 @@ struct DownloadsView: View {
                 play(first)
             }
             #endif
+        }
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: 12) {
+            Text("已选 \(selectedIDs.count) 首")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button(role: .destructive) {
+                let ids = selectedIDs
+                guard !ids.isEmpty else { return }
+                downloads.remove(ids: ids)
+                selectedIDs.removeAll()
+                if downloads.records.isEmpty { isSelecting = false }
+            } label: {
+                Label("删除所选", systemImage: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .disabled(selectedIDs.isEmpty)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private func toggleSelection(_ id: String) {
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
+        } else {
+            selectedIDs.insert(id)
+        }
+    }
+
+    private func rowLabel(_ record: DownloadRecord) -> some View {
+        let isCurrent = player.current?.id == record.id
+        return HStack(spacing: 12) {
+            TrackCover(track: track(for: record), size: AM.rowCoverSize, cornerRadius: AM.coverCorner)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.name)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isCurrent ? AM.accent : Color.primary)
+                    .lineLimit(1)
+                Text("\(record.singer) · \(record.quality)")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
         }
     }
 
