@@ -1773,31 +1773,32 @@ struct ChartSongsView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var trackForPlaylist: MusicTrack?
-    @State private var downloadingID: String?
+
+    private var allDownloaded: Bool {
+        !tracks.isEmpty && tracks.allSatisfy { isDownloaded($0) }
+    }
 
     var body: some View {
         List {
+            Section {
+                header
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+
             ForEach(tracks) { track in
                 row(track)
             }
             if isLoading {
                 HStack { Spacer(); ProgressView(); Spacer() }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
-
         .navigationTitle("\(board.platform.title) · \(board.name)")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    playAll()
-                } label: {
-                    Image(systemName: "play.fill")
-                }
-                .disabled(tracks.isEmpty)
-            }
-        }
         .task { await load() }
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistView(track: track)
@@ -1811,37 +1812,175 @@ struct ChartSongsView: View {
         }
     }
 
+    // MARK: - 头部（与媒体库歌单页一致的样式）
+
+    private var header: some View {
+        VStack(spacing: 14) {
+            ChartCollage(tracks: Array(tracks.prefix(4)))
+                .frame(width: 220, height: 220)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+
+            VStack(spacing: 3) {
+                Text(board.name)
+                    .font(.system(size: 26, weight: .bold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                Text(tracks.isEmpty ? board.platform.title : "\(board.platform.title) · \(tracks.count) 首歌曲")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 16) {
+                glassCircleButton(systemImage: "shuffle", size: 52) {
+                    shuffleAll()
+                }
+                .accessibilityLabel("随机播放")
+
+                Button {
+                    playAll()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 17, weight: .bold))
+                        Text("播放")
+                            .font(.system(size: 18, weight: .semibold))
+                    }
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .frame(width: 170, height: 52)
+                    .background(Capsule().fill(Color.primary))
+                }
+                .buttonStyle(.plain)
+                .disabled(tracks.isEmpty)
+                .accessibilityLabel("播放")
+
+                glassCircleButton(systemImage: allDownloaded ? "checkmark" : "arrow.down", size: 52) {
+                    downloadAll()
+                }
+                .accessibilityLabel(allDownloaded ? "已全部下载" : "下载全部")
+            }
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
+    }
+
+    private func glassCircleButton(
+        systemImage: String,
+        size: CGFloat,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+    }
+
+    private struct ChartCollage: View {
+        let tracks: [MusicTrack]
+
+        private var padded: [MusicTrack] {
+            var list = tracks
+            while list.count < 4, let last = list.last ?? tracks.first {
+                list.append(last)
+            }
+            return Array(list.prefix(4))
+        }
+
+        var body: some View {
+            GeometryReader { proxy in
+                let side = (proxy.size.width - 2) / 2
+                let items = padded
+                if items.count == 4 {
+                    VStack(spacing: 2) {
+                        HStack(spacing: 2) {
+                            cell(items[0], side: side)
+                            cell(items[1], side: side)
+                        }
+                        HStack(spacing: 2) {
+                            cell(items[2], side: side)
+                            cell(items[3], side: side)
+                        }
+                    }
+                } else {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color(uiColor: .tertiarySystemFill))
+                        .overlay {
+                            Image(systemName: "chart.bar.fill")
+                                .font(.system(size: 48, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                }
+            }
+        }
+
+        private func cell(_ track: MusicTrack, side: CGFloat) -> some View {
+            TrackCover(track: track, size: side, cornerRadius: 0)
+                .frame(width: side, height: side)
+                .clipped()
+        }
+    }
+
+    // MARK: - 行（仅保留「…」操作按钮）
+
     private func row(_ track: MusicTrack) -> some View {
-        HStack(spacing: 12) {
-            TrackCover(track: track, size: 52, cornerRadius: 8)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(track.name).lineLimit(1)
+        let isCurrent = player.current?.id == track.id
+        return HStack(spacing: 12) {
+            TrackCover(track: track, size: AM.rowCoverSize, cornerRadius: AM.coverCorner)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.name)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isCurrent ? AM.accent : Color.primary)
+                    .lineLimit(1)
                 Text(track.subtitle)
-                    .font(.caption)
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            Spacer()
-            Button {
-                Task { await download(track) }
-            } label: {
-                if downloadingID == track.id {
-                    ProgressView()
-                } else {
-                    Image(systemName: isDownloaded(track) ? "checkmark.circle.fill" : "arrow.down.circle")
-                }
+            Spacer(minLength: 8)
+
+            if isCurrent {
+                NowPlayingBars(isPlaying: player.isPlaying)
             }
-            .buttonStyle(.plain)
-            .disabled(downloadingID != nil)
-            Button {
-                Task { await coordinator.play(track: track, queue: tracks) }
+
+            if isDownloaded(track) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            }
+
+            Menu {
+                Button {
+                    trackForPlaylist = track
+                } label: {
+                    Label("加入歌单", systemImage: "text.badge.plus")
+                }
+
+                Button {
+                    Task { await download(track) }
+                } label: {
+                    Label(isDownloaded(track) ? "已下载" : "下载", systemImage: isDownloaded(track) ? "checkmark.circle" : "arrow.down.circle")
+                }
+                .disabled(isDownloaded(track))
             } label: {
-                Image(systemName: player.current?.id == track.id && player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.title2)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
         .contentShape(Rectangle())
+        .listRowSeparator(.hidden)
+        .overlay(alignment: .bottom) {
+            AMHairline().padding(.leading, AM.rowCoverSize + 12)
+        }
         .onTapGesture {
             if player.current?.id == track.id {
                 player.toggle()
@@ -1849,18 +1988,30 @@ struct ChartSongsView: View {
                 Task { await coordinator.play(track: track, queue: tracks) }
             }
         }
-        .contextMenu {
-            Button {
-                trackForPlaylist = track
-            } label: {
-                Label("添加到歌单", systemImage: "text.badge.plus")
-            }
-        }
     }
+
+    // MARK: - 行为
 
     private func playAll() {
         guard let first = tracks.first else { return }
+        coordinator.isShuffle = false
         Task { await coordinator.play(track: first, queue: tracks) }
+    }
+
+    private func shuffleAll() {
+        guard let random = tracks.randomElement() else { return }
+        coordinator.isShuffle = true
+        Task { await coordinator.play(track: random, queue: tracks) }
+    }
+
+    private func downloadAll() {
+        guard !allDownloaded else { return }
+        let missing = tracks.filter { !isDownloaded($0) }
+        Task {
+            for track in missing {
+                await download(track)
+            }
+        }
     }
 
     private func load() async {
@@ -1882,9 +2033,6 @@ struct ChartSongsView: View {
     }
 
     private func download(_ track: MusicTrack) async {
-        guard downloadingID == nil else { return }
-        downloadingID = track.id
-        defer { downloadingID = nil }
         await sources.reloadIfNeeded()
         await downloads.enqueue(track: track, source: sources)
         if let error = downloads.errorMessage {
@@ -1892,7 +2040,6 @@ struct ChartSongsView: View {
         }
     }
 }
-
 
 struct PlaybackToastBanner: View {
     let message: String
