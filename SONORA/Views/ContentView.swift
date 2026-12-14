@@ -1163,6 +1163,8 @@ struct PlaylistDetailView: View {
 
     @State private var query = ""
     @State private var sortOption: PlaylistSortOption = .added
+    @State private var showSearch = false
+    @State private var lastScrollOffset: CGFloat = 0
 
     private var playlist: UserPlaylist? { store.playlist(id: playlistID) }
 
@@ -1206,6 +1208,11 @@ struct PlaylistDetailView: View {
     var body: some View {
         Group {
             if let playlist, !playlist.tracks.isEmpty {
+                VStack(spacing: 0) {
+                    if showSearch {
+                        playlistSearchBar
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                 List {
                     Section {
                         header(playlist)
@@ -1232,11 +1239,23 @@ struct PlaylistDetailView: View {
                     }
                 }
                 .listStyle(.plain)
-                .searchable(
-                    text: $query,
-                    placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: "搜索歌曲"
-                )
+                // 向上滑动（内容前进）显示搜索框，向下滑动 / 回到顶部隐藏
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentOffset.y
+                } action: { oldValue, newValue in
+                    guard query.isEmpty else { return }
+                    // 向上滑动（内容前进，offset 增大且离开顶部）才显示
+                    if newValue > oldValue + 6, newValue > 16 {
+                        if !showSearch {
+                            withAnimation(.easeInOut(duration: 0.2)) { showSearch = true }
+                        }
+                    } else if newValue < oldValue - 6 || newValue <= 8 {
+                        if showSearch {
+                            withAnimation(.easeInOut(duration: 0.2)) { showSearch = false }
+                        }
+                    }
+                }
+                }
             } else {
                 ContentUnavailableView(
                     "歌单还是空的",
@@ -1277,6 +1296,36 @@ struct PlaylistDetailView: View {
                 .accessibilityLabel("播放列表设置")
             }
         }
+    }
+
+    private var playlistSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("搜索歌曲", text: $query)
+                .font(.system(size: 16))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     // MARK: - 头部
