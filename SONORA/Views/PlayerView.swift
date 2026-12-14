@@ -285,6 +285,11 @@ struct PlayerView: View {
                     endPoint: .bottom
                 )
             }
+            // 歌词模式下压暗背景，保证白色歌词可读（和 Apple Music 一致）
+            Color.black
+                .opacity(showLyrics ? (colorScheme == .dark ? 0.28 : 0.52) : 0)
+                .animation(.easeInOut(duration: 0.25), value: showLyrics)
+
             LinearGradient(
                 stops: [
                     .init(color: scrim.opacity(colorScheme == .dark ? 0.28 : 0.42), location: 0),
@@ -474,14 +479,12 @@ struct PlayerView: View {
     private var contentArea: some View {
         Group {
             if isPresented, showLyrics, revealLyrics {
-                LyricsPanel(
+                // Metal 歌词舞台（120Hz 逐字扫光）
+                MetalLyricsView(
                     lyrics: lyrics,
+                    player: player,
                     track: player.current,
-                    progressSeconds: player.duration * player.progress,
-                    onSeek: { time in
-                        guard player.duration > 0 else { return }
-                        player.seek(to: min(max(time / player.duration, 0), 1))
-                    }
+                    coverImage: backgroundImage
                 )
             } else {
                 Group {

@@ -117,6 +117,10 @@ enum LyricParser {
 @MainActor
 final class LyricsController: ObservableObject {
     @Published private(set) var lines: [LyricLine] = []
+    /// Metal 歌词引擎需要的原始文本
+    @Published private(set) var rawLyric: String = ""
+    @Published private(set) var rawTranslation: String = ""
+    @Published private(set) var rawWordLyric: String = ""
     @Published private(set) var status: LyricsStatus = .idle
     @Published private(set) var currentIndex: Int = -1
 
@@ -164,6 +168,9 @@ final class LyricsController: ObservableObject {
         loadToken = token
         loadedTrackID = track.id
         lines = []
+        rawLyric = ""
+        rawTranslation = ""
+        rawWordLyric = ""
         currentIndex = -1
         status = .loading
 
@@ -174,6 +181,10 @@ final class LyricsController: ObservableObject {
             let originalRaw = (payload["lyric"] as? String) ?? ""
             let translatedRaw = (payload["tlyric"] as? String) ?? ""
             let wordRaw = (payload["lxlyric"] as? String) ?? ""
+
+            rawLyric = originalRaw
+            rawTranslation = translatedRaw
+            rawWordLyric = wordRaw
 
             var original = LyricParser.parseLRC(originalRaw)
             if original.isEmpty, !wordRaw.isEmpty {

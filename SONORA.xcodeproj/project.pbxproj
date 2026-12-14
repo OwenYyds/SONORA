@@ -24,6 +24,19 @@
 		AA0000000000000000000214 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000116 /* LibraryView.swift */; };
 		AA0000000000000000000215 /* Tips.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000117 /* Tips.swift */; };
 		AA0000000000000000000216 /* BottomChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000118 /* BottomChrome.swift */; };
+		AA00000000000000000003100 /* EngineConfigModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003000 /* EngineConfigModel.swift */; };
+		AA00000000000000000003210 /* MetalLyricsStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000030C0 /* MetalLyricsStage.swift */; };
+		AA00000000000000000003200 /* MetalStageCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000030B0 /* MetalStageCrypto.swift */; };
+		AA00000000000000000003101 /* MetalStageSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003001 /* MetalStageSupport.swift */; };
+		AA00000000000000000003102 /* MetalGlyphAtlas.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003002 /* MetalGlyphAtlas.swift */; };
+		AA00000000000000000003103 /* MetalLongNoteEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003003 /* MetalLongNoteEngine.swift */; };
+		AA00000000000000000003104 /* MetalLyricModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003004 /* MetalLyricModels.swift */; };
+		AA00000000000000000003105 /* MetalLyricParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003005 /* MetalLyricParser.swift */; };
+		AA00000000000000000003106 /* MetalLyricRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003006 /* MetalLyricRenderer.swift */; };
+		AA00000000000000000003107 /* MetalLyricShaderSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003007 /* MetalLyricShaderSource.swift */; };
+		AA00000000000000000003108 /* MetalLyricStageHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003008 /* MetalLyricStageHost.swift */; };
+		AA00000000000000000003109 /* MetalPlaybackClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003009 /* MetalPlaybackClock.swift */; };
+		AA0000000000000000000310A /* MetalScrollPhysics.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000300A /* MetalScrollPhysics.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -46,6 +59,19 @@
 		AA0000000000000000000116 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000117 /* Tips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tips.swift; sourceTree = "<group>"; };
 		AA0000000000000000000118 /* BottomChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BottomChrome.swift; sourceTree = "<group>"; };
+		AA00000000000000000003000 /* EngineConfigModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineConfigModel.swift; sourceTree = "<group>"; };
+		AA000000000000000000030C0 /* MetalLyricsStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLyricsStage.swift; sourceTree = "<group>"; };
+		AA000000000000000000030B0 /* MetalStageCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalStageCrypto.swift; sourceTree = "<group>"; };
+		AA00000000000000000003001 /* MetalStageSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalStageSupport.swift; sourceTree = "<group>"; };
+		AA00000000000000000003002 /* MetalGlyphAtlas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalGlyphAtlas.swift; sourceTree = "<group>"; };
+		AA00000000000000000003003 /* MetalLongNoteEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLongNoteEngine.swift; sourceTree = "<group>"; };
+		AA00000000000000000003004 /* MetalLyricModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLyricModels.swift; sourceTree = "<group>"; };
+		AA00000000000000000003005 /* MetalLyricParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLyricParser.swift; sourceTree = "<group>"; };
+		AA00000000000000000003006 /* MetalLyricRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLyricRenderer.swift; sourceTree = "<group>"; };
+		AA00000000000000000003007 /* MetalLyricShaderSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLyricShaderSource.swift; sourceTree = "<group>"; };
+		AA00000000000000000003008 /* MetalLyricStageHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLyricStageHost.swift; sourceTree = "<group>"; };
+		AA00000000000000000003009 /* MetalPlaybackClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalPlaybackClock.swift; sourceTree = "<group>"; };
+		AA0000000000000000000300A /* MetalScrollPhysics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalScrollPhysics.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -62,6 +88,7 @@
 		AA0000000000000000000002 /* SONORA */ = {
 			isa = PBXGroup;
 			children = (
+				AA0000000000000000000FF0 /* Metal */,
 				AA0000000000000000000010 /* App */,
 				AA0000000000000000000011 /* Models */,
 				AA0000000000000000000012 /* Search */,
@@ -149,6 +176,26 @@
 			path = Resources;
 			sourceTree = "<group>";
 		};
+		AA0000000000000000000FF0 /* Metal */ = {
+			isa = PBXGroup;
+			children = (
+				AA00000000000000000003000 /* EngineConfigModel.swift */,
+				AA000000000000000000030B0 /* MetalStageCrypto.swift */,
+				AA000000000000000000030C0 /* MetalLyricsStage.swift */,
+				AA00000000000000000003001 /* MetalStageSupport.swift */,
+				AA00000000000000000003002 /* MetalGlyphAtlas.swift */,
+				AA00000000000000000003003 /* MetalLongNoteEngine.swift */,
+				AA00000000000000000003004 /* MetalLyricModels.swift */,
+				AA00000000000000000003005 /* MetalLyricParser.swift */,
+				AA00000000000000000003006 /* MetalLyricRenderer.swift */,
+				AA00000000000000000003007 /* MetalLyricShaderSource.swift */,
+				AA00000000000000000003008 /* MetalLyricStageHost.swift */,
+				AA00000000000000000003009 /* MetalPlaybackClock.swift */,
+				AA0000000000000000000300A /* MetalScrollPhysics.swift */,
+			);
+			path = Stage/Metal;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -234,6 +281,19 @@
 				AA0000000000000000000214 /* LibraryView.swift in Sources */,
 				AA0000000000000000000215 /* Tips.swift in Sources */,
 				AA0000000000000000000216 /* BottomChrome.swift in Sources */,
+				AA00000000000000000003100 /* EngineConfigModel.swift in Sources */,
+				AA00000000000000000003200 /* MetalStageCrypto.swift in Sources */,
+				AA00000000000000000003210 /* MetalLyricsStage.swift in Sources */,
+				AA00000000000000000003101 /* MetalStageSupport.swift in Sources */,
+				AA00000000000000000003102 /* MetalGlyphAtlas.swift in Sources */,
+				AA00000000000000000003103 /* MetalLongNoteEngine.swift in Sources */,
+				AA00000000000000000003104 /* MetalLyricModels.swift in Sources */,
+				AA00000000000000000003105 /* MetalLyricParser.swift in Sources */,
+				AA00000000000000000003106 /* MetalLyricRenderer.swift in Sources */,
+				AA00000000000000000003107 /* MetalLyricShaderSource.swift in Sources */,
+				AA00000000000000000003108 /* MetalLyricStageHost.swift in Sources */,
+				AA00000000000000000003109 /* MetalPlaybackClock.swift in Sources */,
+				AA0000000000000000000310A /* MetalScrollPhysics.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
