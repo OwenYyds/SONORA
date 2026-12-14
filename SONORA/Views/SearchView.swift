@@ -20,6 +20,7 @@ struct SearchView: View {
     @State private var searchToken = UUID()
     @State private var trackForPlaylist: MusicTrack?
     @State private var showCharts = false
+    @State private var showSettings = false
     @State private var scope: SearchScope = .songs
     @State private var playlistResults: [PlaylistResult] = []
     @State private var artistResults: [ArtistResult] = []
@@ -58,11 +59,11 @@ struct SearchView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        showCharts = true
+                        showSettings = true
                     } label: {
-                        Image(systemName: "chart.bar.fill")
+                        Image(systemName: "gearshape")
                     }
-                    .accessibilityLabel("排行榜")
+                    .accessibilityLabel("设置")
                 }
             }
             .searchable(
@@ -142,6 +143,9 @@ struct SearchView: View {
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistView(track: track)
                     .environmentObject(playlists)
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
             }
             .sheet(isPresented: $showCharts) {
                 ChartsView()

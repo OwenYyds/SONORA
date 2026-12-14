@@ -31,10 +31,6 @@ struct ContentView: View {
                 tabRoot(.library)
                     .id(model.rootToken(for: .library))
             }
-            Tab("设置", systemImage: "gearshape", value: AppTab.settings) {
-                tabRoot(.settings)
-                    .id(model.rootToken(for: .settings))
-            }
         }
         .tint(Color(uiColor: .systemBlue))
         // 原生 Liquid Glass Tab 栏：滚动时自动收起（两态），与 Apple Music 同一套系统行为
@@ -253,6 +249,7 @@ extension ContentView {
 }
 
 struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("lx.preferredQuality") private var preferredQualityRaw = AudioQuality.k128.rawValue
 
     static var appVersion: String {
@@ -435,6 +432,11 @@ struct SettingsView: View {
 
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { dismiss() }
+                }
+            }
             .task {
                 refreshCacheSize()
                 #if DEBUG
