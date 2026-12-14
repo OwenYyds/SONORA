@@ -11,7 +11,8 @@ struct MetalLyricsView: View {
     let coverImage: UIImage?
 
     @State private var controller = MetalLyricStageController()
-    @State private var timelineSeq = 0
+    /// 用引用类型计数：60Hz 时钟推进不再触发 SwiftUI 重绘
+    @State private var clock = MetalLyricsClock()
     @State private var loadedTrackID = ""
 
     var body: some View {
@@ -19,9 +20,6 @@ struct MetalLyricsView: View {
             .background(Color.clear)
             .task(id: track?.id) {
                 await prepare()
-            }
-            .onChange(of: player.progress) { _, _ in
-                pushClock()
             }
             // 60Hz 细粒度时钟：让逐字扫光跟得上实际演唱
             .onReceive(Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()) { _ in
@@ -62,13 +60,13 @@ struct MetalLyricsView: View {
             albumPalette: palette
         )
         loadedTrackID = track.id
-        timelineSeq += 1
+        clock.seq += 1
         controller.syncClock(
             trackKey: track.id,
             positionSec: player.preciseTime,
             durationSec: max(1, player.duration),
             isPlaying: player.isPlaying,
-            timelineSeq: timelineSeq,
+            timelineSeq: clock.seq,
             discontinuity: true
         )
         controller.updateOptions(
@@ -80,13 +78,19 @@ struct MetalLyricsView: View {
 
     private func pushClock() {
         guard let track, loadedTrackID == track.id else { return }
-        timelineSeq += 1
+        // 暂停时进度不变：跳过重复同步，避免 60Hz 空转
+        let now = player.preciseTime
+        let playing = player.isPlaying
+        if !playing, !clock.wasPlaying, abs(now - clock.lastTime) < 0.001 { return }
+        clock.wasPlaying = playing
+        clock.lastTime = now
+        clock.seq += 1
         controller.syncClock(
             trackKey: track.id,
             positionSec: player.preciseTime,
             durationSec: max(1, player.duration),
             isPlaying: player.isPlaying,
-            timelineSeq: timelineSeq
+            timelineSeq: clock.seq
         )
         controller.updateOptions(
             pausedVisual: !player.isPlaying,
@@ -94,4 +98,12 @@ struct MetalLyricsView: View {
             bottomInsetPx: 320
         )
     }
+}
+
+
+/// 60Hz 歌词时钟序号（非 ObservableObject，不触发 SwiftUI 重绘）
+final class MetalLyricsClock {
+    var seq = 0
+    var lastTime: Double = -1
+    var wasPlaying = false
 }

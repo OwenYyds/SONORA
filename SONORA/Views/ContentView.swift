@@ -2,10 +2,13 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var player: PlayerEngine
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    #if DEBUG
+    // 仅调试钩子使用：不放进正式构建，避免下载/歌单/音源变化触发根视图重绘
     @EnvironmentObject private var sources: SourceManager
     @EnvironmentObject private var downloads: DownloadManager
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var playlists: PlaylistStore
+    #endif
     @StateObject private var model = BottomChromeModel()
     @Namespace private var playerNamespace
 
@@ -13,8 +16,11 @@ struct ContentView: View {
         Binding(
             get: { model.selectedTab },
             set: { newValue in
-                // 切换/点击 Tab 回到该 Tab 的 1 级页面
-                model.rootTokens[newValue] = UUID()
+                // 只有再次点击当前 Tab 才回到 1 级页面（重建导航栈）；
+                // 切换到其他 Tab 保留其页面状态，避免每次切换都重建整个页面导致卡顿
+                if newValue == model.selectedTab {
+                    model.rootTokens[newValue] = UUID()
+                }
                 model.selectedTab = newValue
             }
         )
@@ -617,7 +623,6 @@ enum DownloadSortOption: String, CaseIterable, Identifiable {
 }
 
 struct DownloadsView: View {
-    @EnvironmentObject private var chrome: BottomChromeModel
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var coordinator: PlaybackCoordinator

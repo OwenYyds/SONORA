@@ -4,6 +4,12 @@ import MediaPlayer
 import Combine
 import UIKit
 
+/// 高频播放进度（0.5s 一次）：单独拆出来，避免整个播放器状态变化触发全局视图重绘
+@MainActor
+final class PlayerProgress: ObservableObject {
+    @Published var fraction: Double = 0
+}
+
 @MainActor
 final class PlayerEngine: NSObject, ObservableObject {
     @Published private(set) var current: MusicTrack?
@@ -13,7 +19,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var duration: Double = 0
     @Published private(set) var currentQuality: AudioQuality?
-    @Published var progress: Double = 0
+    /// 高频进度：由 progressModel 承载，PlayerEngine 自身不再因进度变化而重绘全部观察者
+    let progressModel = PlayerProgress()
+    var progress: Double { progressModel.fraction }
     @Published var errorMessage: String?
 
     var onPlaybackFinished: (() -> Void)?
@@ -78,7 +86,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         currentQuality = quality
         artworkImage = nil
         duration = track.duration
-        progress = 0
+        progressModel.fraction = 0
         hasFinished = false
         isLoading = true
         isPlaying = true
@@ -114,7 +122,7 @@ final class PlayerEngine: NSObject, ObservableObject {
                 guard let self else { return }
                 let seconds = CMTimeGetSeconds(time)
                 if self.duration > 0, seconds.isFinite {
-                    self.progress = min(max(seconds / self.duration, 0), 1)
+                    self.progressModel.fraction = min(max(seconds / self.duration, 0), 1)
                     if self.isPlaying, !self.hasFinished, self.player?.currentItem === item,
                        seconds >= self.duration - 0.15 {
                         self.finishPlayback()
@@ -182,7 +190,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         guard let player else { return }
         if hasFinished {
             hasFinished = false
-            progress = 0
+            progressModel.fraction = 0
             player.seek(to: .zero)
         }
         player.play()
@@ -203,7 +211,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         let clamped = min(max(fraction, 0), 1)
         let time = CMTime(seconds: duration * clamped, preferredTimescale: 600)
         player.seek(to: time)
-        progress = clamped
+        progressModel.fraction = clamped
         if clamped < 1 { hasFinished = false }
         updateNowPlaying(elapsed: duration * clamped)
     }
@@ -215,7 +223,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         isPlaying = false
         isLoading = false
         duration = 0
-        progress = 0
+        progressModel.fraction = 0
         hasFinished = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         artworkImage = nil
@@ -287,7 +295,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         guard !hasFinished else { return }
         hasFinished = true
         isPlaying = false
-        progress = 1
+        progressModel.fraction = 1
         updateNowPlaying(elapsed: duration)
         DebugLog.write("[END] \(current?.name ?? "")")
         onPlaybackFinished?()

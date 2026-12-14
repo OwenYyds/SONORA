@@ -119,6 +119,8 @@ struct PlayerView: View {
     /// 预先算好的模糊背景（40x40 小图放大），比实时 .blur(radius:55) 便宜很多
     @State private var blurredBackground: UIImage?
     @StateObject private var lyrics = LyricsController()
+    /// 已加载封面/歌词的歌曲 id：重复打开播放页时不重置，避免闪白
+    @State private var loadedTrackID = ""
     @Environment(\.colorScheme) private var colorScheme
 
     private var hasLyrics: Bool { lyrics.status == .loaded }
@@ -223,13 +225,22 @@ struct PlayerView: View {
                 revealLyrics = false
             }
         }
-        .task(id: player.current?.id) {
-            backgroundImage = nil
-            showLyrics = false
+        .task(id: "\(player.current?.id ?? "")|\(isPresented)") {
+            // 播放页未展开时不做封面模糊 / 歌词加载，避免后台无谓开销
+            guard isPresented else { return }
             guard let track = player.current else {
+                loadedTrackID = ""
+                backgroundImage = nil
+                blurredBackground = nil
+                showLyrics = false
                 lyrics.clear()
                 return
             }
+            // 同一首歌重复打开播放页：沿用已加载的封面与歌词，避免闪白
+            guard loadedTrackID != track.id else { return }
+            loadedTrackID = track.id
+            backgroundImage = nil
+            showLyrics = false
             backgroundImage = await CoverService.shared.image(for: track)
             blurredBackground = await Self.makeBlurredBackground(from: backgroundImage)
             await lyrics.load(track: track, source: sources)
@@ -532,22 +543,7 @@ struct PlayerView: View {
     // MARK: - 进度 / 控制 / 音量 / 底部
 
     private var progressBlock: some View {
-        VStack(spacing: 4) {
-            Slider(value: Binding(
-                get: { player.progress },
-                set: { player.seek(to: $0) }
-            ), in: 0...1)
-            .tint(.primary)
-            .disabled(player.duration <= 0)
-
-            HStack {
-                Text(timeString(player.progress * player.duration))
-                Spacer()
-                Text(remainingString())
-            }
-            .font(.system(size: 11).monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
+        PlayerProgressBlock(progress: player.progressModel, player: player)
     }
 
     private var controls: some View {
@@ -652,9 +648,41 @@ struct PlayerView: View {
         return String(format: "%02d:%02d", total / 60, total % 60)
     }
 
-    private func remainingString() -> String {
-        let remaining = player.duration - player.progress * player.duration
-        guard remaining.isFinite, player.duration > 0 else { return "-00:00" }
+}
+
+/// 播放进度区：只观察高频进度模型，避免进度刷新带动整个播放页重绘
+private struct PlayerProgressBlock: View {
+    @ObservedObject var progress: PlayerProgress
+    @ObservedObject var player: PlayerEngine
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(value: Binding(
+                get: { progress.fraction },
+                set: { player.seek(to: $0) }
+            ), in: 0...1)
+            .tint(.primary)
+            .disabled(player.duration <= 0)
+
+            HStack {
+                Text(Self.timeString(progress.fraction * player.duration))
+                Spacer()
+                Text(Self.remainingString(progress: progress.fraction, duration: player.duration))
+            }
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private static func timeString(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "00:00" }
+        let total = Int(seconds.rounded())
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private static func remainingString(progress: Double, duration: Double) -> String {
+        let remaining = duration - progress * duration
+        guard remaining.isFinite, duration > 0 else { return "-00:00" }
         let total = Int(max(0, remaining.rounded()))
         return String(format: "-%02d:%02d", total / 60, total % 60)
     }

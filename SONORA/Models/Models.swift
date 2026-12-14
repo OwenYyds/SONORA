@@ -443,6 +443,8 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var currentTrack: MusicTrack?
     /// 当前下载进度 0...1（按已下载字节估算，不追求精确）
     @Published private(set) var currentProgress: Double = 0
+    /// 下载进度节流：避免 URLSession 回调过于频繁触发全局视图重绘
+    private var lastProgressPublish = Date.distantPast
     /// 下载历史（成功与失败都记录）
     @Published private(set) var history: [DownloadHistoryEntry] = []
 
@@ -639,6 +641,9 @@ final class DownloadManager: ObservableObject {
                 onProgress: { [weak self] value in
                     Task { @MainActor in
                         guard let self, self.currentTrack?.id == trackID else { return }
+                        let now = Date()
+                        if value < 1, now.timeIntervalSince(self.lastProgressPublish) < 0.2 { return }
+                        self.lastProgressPublish = now
                         self.currentProgress = value
                     }
                 },
