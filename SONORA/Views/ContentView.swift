@@ -1630,10 +1630,6 @@ struct ChartsBoardBrowser: View {
                let selected = MusicPlatform(rawValue: value) {
                 platform = selected
             }
-            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_CHART"] == "1",
-               let first = boards.first {
-                selectedBoard = first
-            }
             #endif
         }
     }
