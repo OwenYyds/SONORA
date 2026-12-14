@@ -1742,6 +1742,11 @@ struct ChartSongsView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var trackForPlaylist: MusicTrack?
+    @State private var isSaving = false
+
+    private var isFavorited: Bool {
+        playlists.playlists.contains { $0.name == board.name }
+    }
 
     private var allDownloaded: Bool {
         !tracks.isEmpty && tracks.allSatisfy { isDownloaded($0) }
@@ -1768,6 +1773,18 @@ struct ChartSongsView: View {
         .listStyle(.plain)
         .navigationTitle("\(board.platform.title) · \(board.name)")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await saveChart() }
+                } label: {
+                    Image(systemName: isFavorited ? "heart.fill" : "heart")
+                        .foregroundStyle(isFavorited ? AM.accent : Color.primary)
+                }
+                .disabled(tracks.isEmpty || isSaving)
+                .accessibilityLabel("收藏排行榜")
+            }
+        }
         .task { await load() }
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistView(track: track)
@@ -1969,6 +1986,22 @@ struct ChartSongsView: View {
     }
 
     // MARK: - 行为
+
+    /// 收藏排行榜：把当前榜单歌曲存成本地歌单
+    private func saveChart() async {
+        guard !isSaving, !tracks.isEmpty else { return }
+        if isFavorited {
+            TipCenter.shared.show("已收藏过《\(board.name)》", symbol: "heart.fill", tint: AM.accent)
+            return
+        }
+        isSaving = true
+        defer { isSaving = false }
+        let target = playlists.create(name: board.name)
+        for track in tracks {
+            playlists.add(track, to: target.id)
+        }
+        TipCenter.shared.show("已收藏《\(board.name)》· \(tracks.count) 首", symbol: "heart.fill", tint: AM.accent)
+    }
 
     private func playAll() {
         guard let first = tracks.first else { return }
