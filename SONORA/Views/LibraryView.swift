@@ -259,17 +259,16 @@ struct LibraryCategoryRow: View {
     let title: String
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .font(.system(size: 22, weight: .regular))
+                .foregroundStyle(.primary)
+                .frame(width: 30, alignment: .center)
             Text(title)
                 .font(.system(size: 17))
             Spacer()
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 8)
     }
 }
 
