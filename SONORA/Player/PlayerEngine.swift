@@ -25,6 +25,8 @@ final class PlayerEngine: NSObject, ObservableObject {
     @Published var errorMessage: String?
 
     var onPlaybackFinished: (() -> Void)?
+    /// 音源返回的音频时长明显异常（如 13 秒广告片段）时回调，用于触发跨音源兜底
+    var onInvalidDuration: ((MusicTrack) -> Void)?
     var onNextCommand: (() -> Void)?
     var onPreviousCommand: (() -> Void)?
     var nowPlayingQueueIndex: Int?
@@ -99,8 +101,15 @@ final class PlayerEngine: NSObject, ObservableObject {
                     self?.isLoading = false
                     let seconds = CMTimeGetSeconds(item.duration)
                     DebugLog.write("[PLAY] ready duration=\(seconds)")
-                    if seconds.isFinite, seconds > 0 {
-                        self?.duration = seconds
+                    if let self, seconds.isFinite, seconds > 0 {
+                        // 音源返回广告 / 试听片段：实际时长远小于歌曲应有长度
+                        if let track = self.current, Self.isSuspiciouslyShort(actual: seconds, expected: track.duration) {
+                            DebugLog.write("[PLAY] suspicious short audio \(seconds)s for \(track.name) (expected \(track.duration)s)")
+                            self.duration = seconds
+                            self.onInvalidDuration?(track)
+                            return
+                        }
+                        self.duration = seconds
                     }
                     self?.updateNowPlaying()
                 case .failed:
@@ -156,6 +165,12 @@ final class PlayerEngine: NSObject, ObservableObject {
         #endif
     }
 
+    /// 实际时长明显短于预期（如广告 / 试听片段）：预期 ≥ 60 秒，实际不到预期 60% 且不足 60 秒
+    nonisolated static func isSuspiciouslyShort(actual: Double, expected: Double) -> Bool {
+        guard expected >= 60 else { return false }
+        return actual < min(60, expected * 0.6)
+    }
+
     private func loadArtwork(for track: MusicTrack) {
         Task { [weak self] in
             guard let self, let image = await CoverService.shared.image(for: track) else {
@@ -169,6 +184,16 @@ final class PlayerEngine: NSObject, ObservableObject {
             let hasNowPlayingArtwork = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork] != nil
             DebugLog.write("[ART] nowPlayingArtwork=\(hasNowPlayingArtwork)")
         }
+    }
+
+    /// 兜底全部失败后停止播放，避免停在 13 秒广告片段上
+    func stopForInvalidSource() {
+        teardownPlayer()
+        isPlaying = false
+        isLoading = false
+        current = nil
+        duration = 0
+        progressModel.fraction = 0
     }
 
     func toggle() {
@@ -382,6 +407,10 @@ final class PlaybackCoordinator: ObservableObject {
         player.onPlaybackFinished = { [weak self] in
             guard let self else { return }
             Task { @MainActor in await self.handleTrackEnded() }
+        }
+        player.onInvalidDuration = { [weak self] track in
+            guard let self else { return }
+            Task { @MainActor in await self.handleInvalidDuration(track) }
         }
         player.onNextCommand = { [weak self] in
             guard let self else { return }
@@ -618,6 +647,20 @@ final class PlaybackCoordinator: ObservableObject {
 
         TipCenter.shared.error("所有音源都无法播放《\(original.name)》")
         return false
+    }
+
+    /// 音源返回了广告 / 过短音频：当作无法播放，走跨音源兜底
+    private var fallbackDepth = 0
+
+    private func handleInvalidDuration(_ track: MusicTrack) async {
+        guard fallbackDepth < 3 else { return }
+        guard currentTrack?.id == track.id || player.current?.id == track.id else { return }
+        fallbackDepth += 1
+        defer { fallbackDepth = 0 }
+        TipCenter.shared.error("《\(track.name)》音源返回的音频异常（疑似广告片段），正在重新获取")
+        if await tryFallback(from: track) { return }
+        TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
+        player.stopForInvalidSource()
     }
 
     /// 兜底流程里的 tips 间隔
