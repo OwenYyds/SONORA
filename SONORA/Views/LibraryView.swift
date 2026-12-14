@@ -234,6 +234,7 @@ struct LibraryView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollDismissesKeyboard(.immediately)
             .contentMargins(.top, 4, for: .scrollContent)
             .onChange(of: chrome.scrollTopToken) { _, _ in
                 withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("top", anchor: .top) }
@@ -409,6 +410,7 @@ struct LibrarySongsView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
             }
         }
         .navigationTitle(title)
@@ -685,6 +687,7 @@ struct LibraryArtistsView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
             }
         }
         .navigationTitle("歌手")
@@ -756,6 +759,7 @@ struct LibraryAlbumsView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
             }
         }
         .navigationTitle("专辑")

@@ -318,6 +318,7 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
 
         .onChange(of: chrome.scrollTopToken) { _, _ in
             guard let anchor = topAnchorID else { return }
@@ -768,6 +769,7 @@ struct SearchPlaylistView: View {
                         }
                     }
                     .listStyle(.plain)
+                    .scrollDismissesKeyboard(.immediately)
                 }
             }
             .navigationTitle(playlist.name)

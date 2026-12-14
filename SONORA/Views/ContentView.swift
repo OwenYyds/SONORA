@@ -64,6 +64,9 @@ struct ContentView: View {
                 namespace: playerNamespace
             )
         }
+        .onAppear {
+            KeyboardDismissManager.shared.installIfNeeded()
+        }
         .task {
             #if DEBUG
             if let tab = ProcessInfo.processInfo.environment["LX_AUTO_TAB"] {
@@ -622,6 +625,7 @@ struct DownloadManagerView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.immediately)
         .navigationTitle("下载管理")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -720,6 +724,7 @@ struct DownloadsView: View {
                     .onDelete(perform: downloads.remove)
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
                 .safeAreaInset(edge: .bottom) {
                     if isSelecting {
                         selectionBar
@@ -997,6 +1002,7 @@ struct PlaylistsView: View {
                     .onDelete(perform: store.remove)
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
             }
         }
         .navigationTitle("播放列表")
@@ -1169,6 +1175,7 @@ struct PlaylistDetailView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
             } else {
                 ContentUnavailableView(
                     "歌单还是空的",
@@ -1561,6 +1568,7 @@ struct ChartsBoardBrowser: View {
                 .padding(.bottom, 120)
                 .transaction { $0.animation = nil }
             }
+            .scrollDismissesKeyboard(.immediately)
         }
         // 榜单歌曲页以弹出窗口呈现，避免导航栈返回异常
         .sheet(item: $selectedBoard) { board in
@@ -1733,6 +1741,7 @@ struct ChartSongsView: View {
             }
         }
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
         .navigationTitle("\(board.platform.title) · \(board.name)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
