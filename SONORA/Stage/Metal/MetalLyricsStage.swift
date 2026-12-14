@@ -23,6 +23,10 @@ struct MetalLyricsView: View {
             .onChange(of: player.progress) { _, _ in
                 pushClock()
             }
+            // 60Hz 细粒度时钟：让逐字扫光跟得上实际演唱
+            .onReceive(Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()) { _ in
+                pushClock()
+            }
             .onAppear {
                 controller.onSeek = { time, _ in
                     guard player.duration > 0 else { return }
@@ -61,7 +65,7 @@ struct MetalLyricsView: View {
         timelineSeq += 1
         controller.syncClock(
             trackKey: track.id,
-            positionSec: player.duration * player.progress,
+            positionSec: player.preciseTime,
             durationSec: max(1, player.duration),
             isPlaying: player.isPlaying,
             timelineSeq: timelineSeq,
@@ -79,7 +83,7 @@ struct MetalLyricsView: View {
         timelineSeq += 1
         controller.syncClock(
             trackKey: track.id,
-            positionSec: player.duration * player.progress,
+            positionSec: player.preciseTime,
             durationSec: max(1, player.duration),
             isPlaying: player.isPlaying,
             timelineSeq: timelineSeq

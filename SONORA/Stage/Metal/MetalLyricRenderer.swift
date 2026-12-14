@@ -342,6 +342,8 @@ final class MetalLyricRenderer {
     private var fbWidth: Int = 804
     private var fbHeight: Int = 1748
     private var stageLayout = MetalStageLayout()
+    /// 主歌词是否居中排版（Apple Music 中文歌词居中）
+    var centersLines: Bool = true
     private var contentLeftPx: Double = 0
     private var contentWidthPx: Double = 402
 
@@ -1261,7 +1263,11 @@ final class MetalLyricRenderer {
             for (rIdx, row) in rows.enumerated() {
                 let baselineY = Double(rIdx) * lineHeight + fontSize * 0.88
                 let rowInkWidth = row.totalWidth - (row.items.last?.trailSpace ?? 0)
-                let rowStartX = isRightAligned ? (backingX - rowInkWidth) : leadX
+                let rowStartX = isRightAligned
+                    ? (backingX - rowInkWidth)
+                    : (centersLines
+                        ? contentLeftPx + padX + max(0, (maxLineWidth - rowInkWidth) * 0.5)
+                        : leadX)
                 var x = rowStartX
                 var rowX = 0.0
                 // 每个折行视觉行使用独立局部 X 坐标系 [0, rowInkWidth]，对齐 Apple 逐视觉行 LineView，杜绝行尾满羽化渗入下一行
@@ -1337,7 +1343,11 @@ final class MetalLyricRenderer {
                 let transStartY = lineTotalHeight + 3.0 + lineTransFontSize * 0.86
                 for (tIdx, txt) in wrappedTrans.enumerated() {
                     let rowW = measurer.measure(txt, fontSize: lineTransFontSize, fontWeight: transFontWeight).width
-                    let rowX = isRightAligned ? (backingX - rowW) : leadX
+                    let rowX = isRightAligned
+                        ? (backingX - rowW)
+                        : (centersLines
+                            ? contentLeftPx + padX + max(0, (maxLineWidth - rowW) * 0.5)
+                            : leadX)
                     let rowY = transStartY + Double(tIdx) * lineTransLineHeight
                     let gs = Array(txt)
                     for k in 0..<gs.count {
@@ -1945,7 +1955,9 @@ final class MetalLyricRenderer {
 
                 if isOffscreen { continue }
 
-                let linePivotX = item.isRightAligned ? backingX : leadX
+                let linePivotX = centersLines
+                    ? (contentLeftPx + contentWidthPx * 0.5)
+                    : (item.isRightAligned ? backingX : leadX)
                 let lineCenterY = st.y + item.height * 0.5
                 let pressScale = st.pressScale
                 let pressFade = st.pressFade

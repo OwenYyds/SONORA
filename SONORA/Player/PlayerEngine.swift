@@ -168,6 +168,14 @@ final class PlayerEngine: NSObject, ObservableObject {
         updateNowPlaying()
     }
 
+    /// 当前精确播放时间（秒）：用于歌词逐字同步，比 0.5s 一次的 progress 更细
+    var preciseTime: Double {
+        if let player, let t = player.currentTime().seconds as Double?, t.isFinite {
+            return max(0, t)
+        }
+        return duration * progress
+    }
+
     func seek(to fraction: Double) {
         guard let player, duration > 0 else { return }
         let clamped = min(max(fraction, 0), 1)
