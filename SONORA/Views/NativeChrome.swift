@@ -13,9 +13,11 @@ struct MiniPlayerAccessoryView: View {
     private var isCompact: Bool { placement == .inline }
 
     var body: some View {
-        if let track = player.current {
+        if let track = player.current ?? player.lastPlayed {
             HStack(spacing: isCompact ? 8 : 10) {
                 Button {
+                    // 没有正在播放的歌时只是占位，不进入播放页
+                    guard player.current != nil else { return }
                     isPresented = true
                 } label: {
                     HStack(spacing: isCompact ? 8 : 10) {
@@ -41,6 +43,7 @@ struct MiniPlayerAccessoryView: View {
                 }
                 .buttonStyle(.plain)
 
+                if player.current != nil {
                 HStack(spacing: isCompact ? 2 : 4) {
                     Button {
                         player.toggle()
@@ -65,6 +68,7 @@ struct MiniPlayerAccessoryView: View {
                     }
                 }
                 .foregroundStyle(.primary)
+                }
             }
             .padding(.horizontal, 12)
         }

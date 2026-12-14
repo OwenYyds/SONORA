@@ -7,6 +7,8 @@ import UIKit
 @MainActor
 final class PlayerEngine: NSObject, ObservableObject {
     @Published private(set) var current: MusicTrack?
+    /// 上次播放的歌曲：用于启动时迷你播放器的占位信息（不自动播放）
+    @Published private(set) var lastPlayed: MusicTrack?
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoading = false
     @Published private(set) var duration: Double = 0
@@ -28,6 +30,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        loadLastPlayed()
         configureAudioSession()
         configureRemoteCommands()
     }
@@ -43,6 +46,23 @@ final class PlayerEngine: NSObject, ObservableObject {
         artworkImage = nil
     }
 
+    // MARK: - 上次播放记忆
+
+    private static let lastPlayedKey = "lx.lastPlayedTrack"
+
+    private func saveLastPlayed(_ track: MusicTrack) {
+        let saved = SavedTrack(track: track)
+        if let data = try? JSONEncoder().encode(saved) {
+            UserDefaults.standard.set(data, forKey: Self.lastPlayedKey)
+        }
+    }
+
+    private func loadLastPlayed() {
+        guard let data = UserDefaults.standard.data(forKey: Self.lastPlayedKey),
+              let saved = try? JSONDecoder().decode(SavedTrack.self, from: data) else { return }
+        lastPlayed = saved.musicTrack
+    }
+
     // MARK: - Playback
 
     func play(track: MusicTrack, url: URL, quality: AudioQuality) {
@@ -53,6 +73,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         player.automaticallyWaitsToMinimizeStalling = true
         self.player = player
         current = track
+        lastPlayed = track
+        saveLastPlayed(track)
         currentQuality = quality
         artworkImage = nil
         duration = track.duration

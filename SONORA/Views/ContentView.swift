@@ -36,7 +36,7 @@ struct ContentView: View {
         // 原生 Liquid Glass Tab 栏：滚动时自动收起（两态），与 Apple Music 同一套系统行为
         .tabBarMinimizeBehavior(.onScrollDown)
         // 原生底部配件：迷你播放器随 Tab 栏一起展开/收起
-        .tabViewBottomAccessory(isEnabled: player.current != nil) {
+        .tabViewBottomAccessory(isEnabled: (player.current ?? player.lastPlayed) != nil) {
             MiniPlayerAccessoryView(
                 player: player,
                 coordinator: coordinator,
