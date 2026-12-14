@@ -247,9 +247,12 @@ struct PlayerOverlayHost: View {
     var body: some View {
         if player.current != nil || player.lastPlayed != nil {
             PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
+                // 从底部（迷你播放器位置）向上弹出；收起时向下收回迷你播放器位置
                 .opacity(presentation.isPresented ? 1 : 0)
+                .scaleEffect(presentation.isPresented ? 1 : 0.94, anchor: .bottom)
+                .offset(y: presentation.isPresented ? 0 : 120)
                 .allowsHitTesting(presentation.isPresented)
-                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: presentation.isPresented)
+                .animation(.spring(response: 0.46, dampingFraction: 0.88), value: presentation.isPresented)
         }
     }
 }
