@@ -1431,6 +1431,17 @@ struct ChartBoardCard: View {
         ]
     }
 
+    /// 音源图标
+    private var platformSymbol: String {
+        switch board.platform {
+        case .kw: return "music.note"
+        case .kg: return "music.mic"
+        case .tx: return "music.note.list"
+        case .wy: return "cloud"
+        case .mg: return "waveform"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(board.name)
@@ -1439,33 +1450,36 @@ struct ChartBoardCard: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
 
             Spacer(minLength: 8)
 
+            // 音源徽章：液态玻璃胶囊
             HStack(spacing: 6) {
-                Image(systemName: "chart.bar.fill")
+                Image(systemName: platformSymbol)
                     .font(.system(size: 11, weight: .semibold))
                 Text(board.platform.title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12, weight: .semibold))
             }
-            .foregroundStyle(.white.opacity(0.85))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .glassEffect(.regular, in: Capsule())
         }
         .padding(14)
         .frame(height: 148)
-        .background(
-            LinearGradient(
-                colors: palette,
-                startPoint: index % 2 == 0 ? .topLeading : .bottomLeading,
-                endPoint: index % 2 == 0 ? .bottomTrailing : .topTrailing
-            )
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .topTrailing) {
             Image(systemName: "chart.line.uptrend.xyaxis")
                 .font(.system(size: 46, weight: .bold))
-                .foregroundStyle(.white.opacity(0.16))
+                .foregroundStyle(.white.opacity(0.18))
                 .offset(x: 6, y: -6)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // 卡片：红色主题的液态玻璃（保留平台配色，改为玻璃质感）
+        .glassEffect(
+            .regular.tint(palette[0].opacity(0.82)).interactive(),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+        )
     }
 }
 
