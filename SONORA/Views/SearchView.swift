@@ -31,15 +31,18 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("类型", selection: $scope) {
-                    ForEach(SearchScope.allCases) { item in
-                        Text(item.title).tag(item)
+                // 搜索时才显示类型切换；默认显示排行榜卡片时隐藏
+                if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyResults || isSearching {
+                    Picker("类型", selection: $scope) {
+                        ForEach(SearchScope.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
 
                 if !hasAnyResults && !isSearching {
                     emptyState
@@ -49,6 +52,9 @@ struct SearchView: View {
             }
             .navigationTitle("音乐搜索")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: ChartBoard.self) { board in
+                ChartSongsView(board: board)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -170,15 +176,21 @@ struct SearchView: View {
         }
     }
 
-    /// 未搜索时的占位：只留图标，水平居中、垂直略偏上
+    /// 未搜索时显示排行榜卡片；输入关键词搜索时隐藏
+    @ViewBuilder
     private var emptyState: some View {
-        GeometryReader { proxy in
-            Image(systemName: emptyIcon)
-                .font(.system(size: 54, weight: .light))
-                .foregroundStyle(.quaternary)
-                .position(x: proxy.size.width / 2, y: proxy.size.height * 0.36)
+        if keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ChartsBoardBrowser()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            GeometryReader { proxy in
+                Image(systemName: emptyIcon)
+                    .font(.system(size: 54, weight: .light))
+                    .foregroundStyle(.quaternary)
+                    .position(x: proxy.size.width / 2, y: proxy.size.height * 0.36)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var topAnchorID: String? {

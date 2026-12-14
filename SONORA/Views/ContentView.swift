@@ -1303,6 +1303,50 @@ struct AddToPlaylistView: View {
 
 // MARK: - Charts
 
+/// 榜单浏览（平台切换 + 卡片网格），可嵌入搜索页空态或独立弹出
+struct ChartsBoardBrowser: View {
+    @State private var platform: MusicPlatform = .kw
+
+    private var boards: [ChartBoard] { ChartService.shared.boards(for: platform) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("平台", selection: $platform) {
+                ForEach(ChartService.chartPlatforms) { item in
+                    Text(item.title).tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+
+            ScrollView {
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                    spacing: 12
+                ) {
+                    ForEach(Array(boards.enumerated()), id: \.element.id) { index, board in
+                        NavigationLink(value: board) {
+                            ChartBoardCard(board: board, index: index)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 120)
+            }
+        }
+        .task {
+            #if DEBUG
+            if let value = ProcessInfo.processInfo.environment["LX_AUTO_CHART_PLATFORM"],
+               let selected = MusicPlatform(rawValue: value) {
+                platform = selected
+            }
+            #endif
+        }
+    }
+}
+
 struct ChartsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var platform: MusicPlatform = .kw
@@ -1312,35 +1356,10 @@ struct ChartsView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                Picker("平台", selection: $platform) {
-                    ForEach(ChartService.chartPlatforms) { item in
-                        Text(item.title).tag(item)
-                    }
+            ChartsBoardBrowser()
+                .navigationDestination(for: ChartBoard.self) { board in
+                    ChartSongsView(board: board)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-
-                ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                        spacing: 12
-                    ) {
-                        ForEach(Array(boards.enumerated()), id: \.element.id) { index, board in
-                            NavigationLink(value: board) {
-                                ChartBoardCard(board: board, index: index)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 120)
-                }
-            }
-            .navigationDestination(for: ChartBoard.self) { board in
-                ChartSongsView(board: board)
-            }
             .navigationTitle("音乐排行榜")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
