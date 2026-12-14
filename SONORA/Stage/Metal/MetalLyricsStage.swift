@@ -64,12 +64,29 @@ struct MetalLyricsView: View {
     private func prepare() async {
         guard isActive, let track else { return }
         if controller.loadedTrackID != track.id {
-            // 等歌词加载完成
-            for _ in 0..<40 where lyrics.rawLyric.isEmpty && lyrics.rawWordLyric.isEmpty {
+            // 切歌：先清空舞台，避免继续显示上一首的歌词
+            controller.loadTrack(
+                id: track.id,
+                durationSec: max(1, player.duration),
+                coverDataUrl: nil,
+                lyricFormat: .lrc,
+                lyricContent: "",
+                translationLrc: nil,
+                manualGlowTrackKey: track.id,
+                albumPalette: nil
+            )
+            // 等歌词控制器切换到当前曲目（避免拿到上一首残留的歌词文本）
+            var waited = 0
+            while lyrics.trackID != track.id
+                    || lyrics.status == .loading
+                    || lyrics.status == .idle {
+                if waited >= 40 { break }
                 try? await Task.sleep(nanoseconds: 150_000_000)
+                waited += 1
             }
-            guard isActive else { return }
+            guard isActive, controller.loadedTrackID == track.id else { return }
             let content = lyrics.rawLyric.isEmpty ? lyrics.rawWordLyric : lyrics.rawLyric
+            // 无歌词：保持空白舞台（不显示上一首歌词）
             guard !content.isEmpty else { return }
 
             let palette = coverImage.map { ArtworkCacheActor.extractPalette(from: $0) } ?? .defaultDarkVelvet
@@ -93,7 +110,6 @@ struct MetalLyricsView: View {
             timelineSeq: clock.seq,
             discontinuity: true
         )
-        // pausedVisual 表示「舞台不可见」而非「音乐暂停」：暂停播放时仍需静态显示歌词
         controller.updateOptions(
             pausedVisual: !isActive || pauseRendering,
             topInsetPx: 150,

@@ -124,7 +124,9 @@ final class LyricsController: ObservableObject {
     @Published private(set) var status: LyricsStatus = .idle
     @Published private(set) var currentIndex: Int = -1
 
-    private var loadedTrackID: String?
+    private(set) var loadedTrackID: String?
+    /// 当前歌词所属曲目 id（供歌词舞台判断歌词是否已切换到新曲）
+    var trackID: String? { loadedTrackID }
     private var loadToken = UUID()
 
     func clear() {
