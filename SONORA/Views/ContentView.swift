@@ -1585,7 +1585,8 @@ struct ChartsBoardBrowser: View {
                     columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
                     spacing: 12
                 ) {
-                    ForEach(Array(boards.enumerated()), id: \.element.id) { index, board in
+                    // 用位置作为 id：切换平台时复用同一批卡片视图，避免玻璃效果整体重建导致闪烁
+                    ForEach(Array(boards.enumerated()), id: \.offset) { index, board in
                         Button {
                             selectedBoard = board
                         } label: {
@@ -1596,6 +1597,7 @@ struct ChartsBoardBrowser: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 120)
+                .transaction { $0.animation = nil }
             }
         }
         // 榜单歌曲页以弹出窗口呈现，避免导航栈返回异常
