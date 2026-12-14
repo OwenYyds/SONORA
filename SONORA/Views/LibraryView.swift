@@ -493,18 +493,6 @@ struct LibrarySongRow: View {
                 ProgressView()
                     .controlSize(.small)
                     .frame(width: 32, height: 36)
-            } else {
-                Button {
-                    Task { await downloads.enqueue(track: item.track, source: sources) }
-                } label: {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 17))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("下载")
             }
 
             Menu {
