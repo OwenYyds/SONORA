@@ -7,9 +7,6 @@ struct ContentView: View {
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var playlists: PlaylistStore
     @StateObject private var model = BottomChromeModel()
-    #if DEBUG
-    @State private var debugPlaylistID: String?
-    #endif
     @Namespace private var playerNamespace
 
     private var tabSelection: Binding<AppTab> {
@@ -47,16 +44,6 @@ struct ContentView: View {
                 namespace: playerNamespace
             )
         }
-        #if DEBUG
-        .sheet(item: Binding(
-            get: { debugPlaylistID.map { DebugPlaylistBox(id: $0) } },
-            set: { debugPlaylistID = $0?.id }
-        )) { box in
-            NavigationStack {
-                PlaylistDetailView(playlistID: box.id)
-            }
-        }
-        #endif
         .overlay {
             // 播放页放在 overlay 里，避免 ignoresSafeArea 的背景撑大布局
             if player.current != nil || player.lastPlayed != nil {
@@ -83,13 +70,6 @@ struct ContentView: View {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 DebugLog.write("[TABSW] -> search")
                 model.select(.search)
-            }
-            if ProcessInfo.processInfo.environment["LX_AUTO_TIP_CONFIRM"] == "1" {
-                try? await Task.sleep(nanoseconds: 800_000_000)
-                TipCenter.shared.confirm(
-                    "上传会用本机歌单覆盖服务器上的自定义歌单，确定继续？",
-                    confirmTitle: "覆盖上传"
-                ) {}
             }
             if ProcessInfo.processInfo.environment["LX_AUTO_TEST_LYRIC_WY"] == "1" {
                 await sources.reloadIfNeeded()
@@ -201,20 +181,6 @@ struct ContentView: View {
                         await coordinator.play(track: tracks[index], queue: tracks)
                     }
                 }
-            }
-            if ProcessInfo.processInfo.environment["LX_AUTO_SEED_PLAYLIST"] == "1" {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                let playlist: UserPlaylist
-                if let existing = playlists.playlists.first {
-                    playlist = existing
-                } else {
-                    playlist = playlists.create(name: "我喜欢的音乐")
-                    let results = await SearchService.shared.searchAll(keyword: "周杰伦", page: 1, limit: 10, displayLimit: 10)
-                    for track in results.prefix(4) {
-                        playlists.add(track, to: playlist.id)
-                    }
-                }
-                debugPlaylistID = playlist.id
             }
             if ProcessInfo.processInfo.environment["LX_AUTO_COLLAPSE"] == "1" {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -1642,12 +1608,6 @@ struct ChartsBoardBrowser: View {
                let selected = MusicPlatform(rawValue: value) {
                 platform = selected
             }
-            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_CHART"] == "1",
-               !DebugHooks.didAutoOpenChart,
-               let first = boards.first {
-                DebugHooks.didAutoOpenChart = true
-                selectedBoard = first
-            }
             #endif
         }
     }
@@ -1806,15 +1766,7 @@ struct ChartSongsView: View {
         .listStyle(.plain)
         .navigationTitle("\(board.platform.title) · \(board.name)")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await load()
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["LX_AUTO_CHART_CONFIRM"] == "1", !tracks.isEmpty {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                TipCenter.shared.confirm("将下载该榜单中尚未下载的 \(tracks.count) 首歌曲", confirmTitle: "下载全部", destructive: false) {}
-            }
-            #endif
-        }
+        .task { await load() }
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistView(track: track)
                 .environmentObject(playlists)
@@ -2081,10 +2033,3 @@ struct PlaybackToastBanner: View {
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
     }
 }
-
-
-#if DEBUG
-struct DebugPlaylistBox: Identifiable {
-    let id: String
-}
-#endif

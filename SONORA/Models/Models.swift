@@ -181,7 +181,6 @@ func doubleValue(_ value: Any?) -> Double {
 
 /// 调试钩子的一次性标记：Tab 重建时不要重复触发自动搜索/自动播放
 enum DebugHooks {
-    static var didAutoOpenChart = false
     static var didAutoSearch = false
 }
 
