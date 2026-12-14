@@ -104,7 +104,8 @@ struct PlayerView: View {
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var playlists: PlaylistStore
-    @GestureState private var dragOffset: CGFloat = 0
+    /// 下拉关闭的手势位移（@State：松手后保持位移，避免回弹到全屏再淡出造成闪烁）
+    @State private var dragOffset: CGFloat = 0
     @State private var showQueue = false
     @State private var trackForPlaylist: MusicTrack?
     @State private var showLyrics = false
@@ -203,15 +204,19 @@ struct PlayerView: View {
         .offset(y: max(0, dragOffset))
         .gesture(
             DragGesture()
-                .updating($dragOffset) { value, state, _ in
-                    if value.translation.height > 0 {
-                        state = value.translation.height
-                    }
+                .onChanged { value in
+                    guard isPresented else { return }
+                    dragOffset = max(0, value.translation.height)
                 }
                 .onEnded { value in
-                    if value.translation.height > 120 {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
-                            isPresented = false
+                    let shouldClose = value.translation.height > 120
+                        || value.predictedEndTranslation.height > 280
+                    if shouldClose {
+                        // 保持当前下拉位移，由外层收起动画继续向下滑出并淡出
+                        isPresented = false
+                    } else {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            dragOffset = 0
                         }
                     }
                 }
@@ -233,6 +238,7 @@ struct PlayerView: View {
         .onChange(of: isPresented) { _, presented in
             if presented {
                 isClosing = false
+                dragOffset = 0
                 // 歌词已加载：立即显示歌词，不再先闪封面
                 revealLyrics = showLyrics
             } else {
@@ -243,6 +249,7 @@ struct PlayerView: View {
                     guard !isPresented else { return }
                     isClosing = false
                     revealLyrics = false
+                    dragOffset = 0
                 }
             }
         }
