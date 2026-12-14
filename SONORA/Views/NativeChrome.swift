@@ -24,7 +24,6 @@ struct MiniPlayerAccessoryView: View {
                             size: isCompact ? 30 : 36,
                             cornerRadius: isCompact ? 7 : 8
                         )
-                        .matchedGeometryEffect(id: "nowPlayingCover", in: namespace, isSource: !isPresented)
 
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.name)

@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// 播放页呈现状态：独立于底部栏模型，开关播放页不会让根视图（TabView）重绘
+@MainActor
+final class PlayerPresentationModel: ObservableObject {
+    @Published var isPresented = false
+}
+
 struct ContentView: View {
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var coordinator: PlaybackCoordinator
@@ -10,6 +16,7 @@ struct ContentView: View {
     @EnvironmentObject private var playlists: PlaylistStore
     #endif
     @StateObject private var model = BottomChromeModel()
+    @StateObject private var playerPresentation = PlayerPresentationModel()
     @Namespace private var playerNamespace
 
     private var tabSelection: Binding<AppTab> {
@@ -46,18 +53,16 @@ struct ContentView: View {
             MiniPlayerAccessoryView(
                 player: player,
                 coordinator: coordinator,
-                isPresented: $model.showPlayer,
+                isPresented: $playerPresentation.isPresented,
                 namespace: playerNamespace
             )
         }
         .overlay {
-            // 播放页放在 overlay 里，避免 ignoresSafeArea 的背景撑大布局
-            if player.current != nil || player.lastPlayed != nil {
-                PlayerView(namespace: playerNamespace, isPresented: $model.showPlayer)
-                    .opacity(model.showPlayer ? 1 : 0)
-                    .allowsHitTesting(model.showPlayer)
-                    .animation(.spring(response: 0.42, dampingFraction: 0.86), value: model.showPlayer)
-            }
+            // 播放页放在独立宿主里：开关播放页只重绘该层，不影响 TabView
+            PlayerOverlayHost(
+                presentation: playerPresentation,
+                namespace: playerNamespace
+            )
         }
         .task {
             #if DEBUG
@@ -133,7 +138,7 @@ struct ContentView: View {
             #if DEBUG
             if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_PLAYER"] == "1",
                player.current != nil || player.lastPlayed != nil {
-                model.showPlayer = true
+                playerPresentation.isPresented = true
             }
             #endif
         }
@@ -195,8 +200,8 @@ struct ContentView: View {
             if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_PLAYER"] == "1" {
                 // 已经处于播放状态时也打开播放页（用于验证转场动画）
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if player.current != nil || player.lastPlayed != nil, !model.showPlayer {
-                    model.showPlayer = true
+                if player.current != nil || player.lastPlayed != nil, !playerPresentation.isPresented {
+                    playerPresentation.isPresented = true
                 }
             }
             #endif
@@ -229,6 +234,22 @@ struct ContentView: View {
     }
 }
 
+
+/// 播放页 overlay 宿主：独立观察呈现状态，避免根视图随开关播放页重绘
+struct PlayerOverlayHost: View {
+    @EnvironmentObject private var player: PlayerEngine
+    @ObservedObject var presentation: PlayerPresentationModel
+    var namespace: Namespace.ID
+
+    var body: some View {
+        if player.current != nil || player.lastPlayed != nil {
+            PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
+                .opacity(presentation.isPresented ? 1 : 0)
+                .allowsHitTesting(presentation.isPresented)
+                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: presentation.isPresented)
+        }
+    }
+}
 
 /// 三个 Tab 的内容：常驻保留滚动位置，底部预留自绘底部系统的高度
 extension ContentView {

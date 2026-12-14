@@ -223,7 +223,8 @@ struct PlayerView: View {
                 revealLyrics = false
                 Task {
                     try? await Task.sleep(nanoseconds: 420_000_000)
-                    withAnimation(.easeInOut(duration: 0.25)) { revealLyrics = true }
+                    // 不用动画插入 Metal 歌词层：动画 opacity 的 MTKView 每帧重合成会明显卡顿
+                    revealLyrics = true
                 }
             } else {
                 revealLyrics = false
@@ -562,7 +563,6 @@ struct PlayerView: View {
                             size: 300,
                             cornerRadius: AM.largeCoverCorner
                         )
-                        .matchedGeometryEffect(id: "nowPlayingCover", in: namespace, isSource: isPresented)
                     } else {
                         TrackCover(
                             track: player.current ?? player.lastPlayed ?? placeholderTrack,
