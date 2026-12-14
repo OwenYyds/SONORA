@@ -96,6 +96,16 @@ struct MiniPlayerBar: View {
     }
 }
 
+/// 播放页控件按压反馈：按下轻微缩小（Apple Music 手感）
+struct PlayerPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.90 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
 struct PlayerView: View {
     var namespace: Namespace.ID? = nil
     @Binding var isPresented: Bool
@@ -475,7 +485,12 @@ struct PlayerView: View {
                     Text(coordinator.isShuffle ? "随机播放队列" : "待播清单")
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(.primary)
-                        .padding(.bottom, 8)
+                    if coordinator.repeatMode != .off {
+                        Text(coordinator.repeatMode == .one ? "单曲循环中" : "列表循环中")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    Color.clear.frame(height: 8)
 
                     ForEach(coordinator.queue.indices, id: \.self) { index in
                         queueRow(index)
@@ -620,7 +635,7 @@ struct PlayerView: View {
                     .contentShape(Rectangle())
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressStyle())
     }
 
     private var volumeBlock: some View {
@@ -652,14 +667,25 @@ struct PlayerView: View {
             AirPlayRouteButton()
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
-            bottomButton(systemImage: "list.bullet", enabled: true, highlighted: showQueue) {
+            bottomButton(
+                systemImage: "list.bullet",
+                enabled: true,
+                highlighted: showQueue,
+                badge: coordinator.repeatMode == .one ? "1" : nil
+            ) {
                 showQueue.toggle()
             }
         }
         .padding(.horizontal, 40)
     }
 
-    private func bottomButton(systemImage: String, enabled: Bool, highlighted: Bool, action: @escaping () -> Void) -> some View {
+    private func bottomButton(
+        systemImage: String,
+        enabled: Bool,
+        highlighted: Bool,
+        badge: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 18, weight: .semibold))
@@ -670,10 +696,20 @@ struct PlayerView: View {
                         Circle().fill(Color.primary)
                     }
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 16, height: 16)
+                            .background(Circle().fill(.ultraThinMaterial))
+                            .offset(x: 4, y: 2)
+                    }
+                }
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressStyle())
         .disabled(!enabled)
     }
 
