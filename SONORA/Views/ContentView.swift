@@ -9,22 +9,46 @@ struct ContentView: View {
     @StateObject private var model = BottomChromeModel()
     @Namespace private var playerNamespace
 
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            ForEach(AppTab.allCases) { tab in
-                tabRoot(tab)
-                    // 点底部导航回到该 Tab 的 1 级页面：token 变化时重建导航栈
-                    .id(model.rootToken(for: tab))
-                    .opacity(model.selectedTab == tab ? 1 : 0)
-                    .allowsHitTesting(model.selectedTab == tab)
-                    .zIndex(model.selectedTab == tab ? 1 : 0)
+    private var tabSelection: Binding<AppTab> {
+        Binding(
+            get: { model.selectedTab },
+            set: { newValue in
+                // 切换/点击 Tab 回到该 Tab 的 1 级页面
+                model.rootTokens[newValue] = UUID()
+                model.selectedTab = newValue
             }
+        )
+    }
 
-            BottomChrome(model: model, namespace: playerNamespace)
-                .zIndex(5)
+    var body: some View {
+        TabView(selection: tabSelection) {
+            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
+                tabRoot(.search)
+                    .id(model.rootToken(for: .search))
+            }
+            Tab("媒体库", systemImage: "square.stack", value: AppTab.library) {
+                tabRoot(.library)
+                    .id(model.rootToken(for: .library))
+            }
+            Tab("设置", systemImage: "gearshape", value: AppTab.settings) {
+                tabRoot(.settings)
+                    .id(model.rootToken(for: .settings))
+            }
+        }
+        .tint(Color(uiColor: .systemBlue))
+        // 原生 Liquid Glass Tab 栏：滚动时自动收起（两态），与 Apple Music 同一套系统行为
+        .tabBarMinimizeBehavior(.onScrollDown)
+        // 原生底部配件：迷你播放器随 Tab 栏一起展开/收起
+        .tabViewBottomAccessory(isEnabled: player.current != nil) {
+            MiniPlayerAccessoryView(
+                player: player,
+                coordinator: coordinator,
+                isPresented: $model.showPlayer,
+                namespace: playerNamespace
+            )
         }
         .overlay {
-            // 播放页放在 overlay 里，避免它 ignoresSafeArea 的背景撑大布局、把底部系统挤到屏幕外
+            // 播放页放在 overlay 里，避免 ignoresSafeArea 的背景撑大布局
             if player.current != nil {
                 PlayerView(namespace: playerNamespace, isPresented: $model.showPlayer)
                     .opacity(model.showPlayer ? 1 : 0)
@@ -408,8 +432,6 @@ struct SettingsView: View {
                 }
             }
 
-            .trackBottomChrome(chrome)
-            .bottomChromeInset(chrome.chromeHeight)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .task {
@@ -637,8 +659,6 @@ struct DownloadManagerView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .trackBottomChrome(chrome)
-        .bottomChromeInset(chrome.chromeHeight)
         .navigationTitle("下载管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -849,8 +869,6 @@ struct DownloadsView: View {
                     .onDelete(perform: downloads.remove)
                 }
                 .listStyle(.plain)
-                .trackBottomChrome(chrome)
-            .bottomChromeInset(chrome.chromeHeight)
             }
         }
         .navigationTitle("已下载")
@@ -1017,8 +1035,6 @@ struct PlaylistsView: View {
                     .onDelete(perform: store.remove)
                 }
                 .listStyle(.plain)
-                .trackBottomChrome(chrome)
-            .bottomChromeInset(chrome.chromeHeight)
             }
         }
         .navigationTitle("播放列表")
@@ -1129,8 +1145,6 @@ struct PlaylistDetailView: View {
                     }
                 }
                 .listStyle(.plain)
-                .trackBottomChrome(chrome)
-            .bottomChromeInset(chrome.chromeHeight)
             } else {
                 ContentUnavailableView(
                     "歌单还是空的",

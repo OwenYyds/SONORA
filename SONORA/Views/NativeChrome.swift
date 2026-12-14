@@ -1,0 +1,72 @@
+import SwiftUI
+
+/// 原生 `.tabViewBottomAccessory` 里的迷你播放器：
+/// - 展开 / 收起由系统的 `tabViewBottomAccessoryPlacement` 驱动
+/// - 玻璃容器由系统 Tab 栏提供，无需自绘背景
+struct MiniPlayerAccessoryView: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @ObservedObject var player: PlayerEngine
+    @ObservedObject var coordinator: PlaybackCoordinator
+    @Binding var isPresented: Bool
+    var namespace: Namespace.ID
+
+    private var isCompact: Bool { placement == .inline }
+
+    var body: some View {
+        if let track = player.current {
+            HStack(spacing: isCompact ? 8 : 10) {
+                Button {
+                    isPresented = true
+                } label: {
+                    HStack(spacing: isCompact ? 8 : 10) {
+                        TrackCover(
+                            track: track,
+                            size: isCompact ? 30 : 36,
+                            cornerRadius: isCompact ? 7 : 8
+                        )
+                        .matchedGeometryEffect(id: "nowPlayingCover", in: namespace, isSource: !isPresented)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(track.name)
+                                .font(.system(size: isCompact ? 13 : 15, weight: .semibold))
+                                .lineLimit(1)
+                            Text(track.singer)
+                                .font(.system(size: isCompact ? 11 : 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                HStack(spacing: isCompact ? 2 : 4) {
+                    Button {
+                        player.toggle()
+                    } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: isCompact ? 16 : 17, weight: .semibold))
+                            .frame(width: isCompact ? 32 : 36, height: isCompact ? 32 : 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if !isCompact {
+                        Button {
+                            Task { await coordinator.next() }
+                        } label: {
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+}

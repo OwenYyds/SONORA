@@ -24,6 +24,7 @@
 		AA0000000000000000000214 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000116 /* LibraryView.swift */; };
 		AA0000000000000000000215 /* Tips.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000117 /* Tips.swift */; };
 		AA0000000000000000000216 /* BottomChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000118 /* BottomChrome.swift */; };
+		AA0000000000000000000217 /* NativeChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000119 /* NativeChrome.swift */; };
 		AA00000000000000000003100 /* EngineConfigModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000003000 /* EngineConfigModel.swift */; };
 		AA00000000000000000003210 /* MetalLyricsStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000030C0 /* MetalLyricsStage.swift */; };
 		AA00000000000000000003200 /* MetalStageCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000030B0 /* MetalStageCrypto.swift */; };
@@ -59,6 +60,7 @@
 		AA0000000000000000000116 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000117 /* Tips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tips.swift; sourceTree = "<group>"; };
 		AA0000000000000000000118 /* BottomChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BottomChrome.swift; sourceTree = "<group>"; };
+		AA0000000000000000000119 /* NativeChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChrome.swift; sourceTree = "<group>"; };
 		AA00000000000000000003000 /* EngineConfigModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineConfigModel.swift; sourceTree = "<group>"; };
 		AA000000000000000000030C0 /* MetalLyricsStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalLyricsStage.swift; sourceTree = "<group>"; };
 		AA000000000000000000030B0 /* MetalStageCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalStageCrypto.swift; sourceTree = "<group>"; };
@@ -163,6 +165,7 @@
 				AA0000000000000000000116 /* LibraryView.swift */,
 				AA0000000000000000000117 /* Tips.swift */,
 				AA0000000000000000000118 /* BottomChrome.swift */,
+				AA0000000000000000000119 /* NativeChrome.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -281,6 +284,7 @@
 				AA0000000000000000000214 /* LibraryView.swift in Sources */,
 				AA0000000000000000000215 /* Tips.swift in Sources */,
 				AA0000000000000000000216 /* BottomChrome.swift in Sources */,
+				AA0000000000000000000217 /* NativeChrome.swift in Sources */,
 				AA00000000000000000003100 /* EngineConfigModel.swift in Sources */,
 				AA00000000000000000003200 /* MetalStageCrypto.swift in Sources */,
 				AA00000000000000000003210 /* MetalLyricsStage.swift in Sources */,

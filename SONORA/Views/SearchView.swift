@@ -227,8 +227,6 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
-        .trackBottomChrome(chrome)
-        .bottomChromeInset(chrome.chromeHeight)
 
         .onChange(of: chrome.scrollTopToken) { _, _ in
             guard let anchor = topAnchorID else { return }
