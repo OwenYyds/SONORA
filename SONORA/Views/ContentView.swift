@@ -1163,7 +1163,6 @@ struct PlaylistDetailView: View {
 
     @State private var query = ""
     @State private var sortOption: PlaylistSortOption = .added
-    @State private var showSearch = true
 
     private var playlist: UserPlaylist? { store.playlist(id: playlistID) }
 
@@ -1207,13 +1206,14 @@ struct PlaylistDetailView: View {
     var body: some View {
         Group {
             if let playlist, !playlist.tracks.isEmpty {
-                VStack(spacing: 0) {
-                    if showSearch {
-                        playlistSearchBar
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
                 List {
                     Section {
+                        // 搜索框随列表滚动：在顶部时可见，向上滚动自然滑出
+                        playlistSearchBar
+                            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+
                         header(playlist)
                     }
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -1238,17 +1238,6 @@ struct PlaylistDetailView: View {
                     }
                 }
                 .listStyle(.plain)
-                // 向下滑回到顶部时显示搜索框；向上滑离顶部时隐藏
-                .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.contentOffset.y
-                } action: { _, newValue in
-                    guard query.isEmpty else { return }
-                    let atTop = newValue <= 8
-                    if atTop != showSearch {
-                        withAnimation(.easeInOut(duration: 0.2)) { showSearch = atTop }
-                    }
-                }
-                }
             } else {
                 ContentUnavailableView(
                     "歌单还是空的",
@@ -1317,8 +1306,6 @@ struct PlaylistDetailView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemBackground))
         )
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
     }
 
     // MARK: - 头部
