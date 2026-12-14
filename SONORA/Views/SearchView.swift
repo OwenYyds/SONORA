@@ -20,6 +20,7 @@ struct SearchView: View {
     @State private var searchToken = UUID()
     @State private var trackForPlaylist: MusicTrack?
     @State private var showCharts = false
+    @State private var chartPath: [ChartBoard] = []
     @State private var showSettings = false
     @State private var scope: SearchScope = .songs
     @State private var playlistResults: [PlaylistResult] = []
@@ -30,7 +31,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $chartPath) {
             VStack(spacing: 0) {
                 // 搜索时才显示类型切换；默认显示排行榜卡片时隐藏
                 if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyResults || isSearching {
@@ -92,6 +93,10 @@ struct SearchView: View {
                 }
                 if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_CHARTS"] == "1" {
                     showCharts = true
+                }
+                if ProcessInfo.processInfo.environment["LX_AUTO_PUSH_CHART"] == "1",
+                   let first = ChartService.shared.boards(for: .wy).first {
+                    chartPath = [first]
                 }
                 if results.isEmpty,
                    let text = ProcessInfo.processInfo.environment["LX_AUTO_SEARCH"],
