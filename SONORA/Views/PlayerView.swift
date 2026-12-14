@@ -110,9 +110,14 @@ struct PlayerView: View {
     @State private var showLyrics = false
 
     /// 歌词层是否真正显示：播放列表打开时让位
+    /// 当前处于歌词模式（与待播清单开关无关）：决定深色外观与背景压暗
+    private var lyricsMode: Bool {
+        (isPresented || isClosing) && showLyrics && revealLyrics
+    }
+
     private var lyricsLayerVisible: Bool {
         // 关闭动画期间（isClosing）保持当前内容不变，避免淡出瞬间闪出封面
-        (isPresented || isClosing) && showLyrics && revealLyrics && !showQueue
+        lyricsMode && !showQueue
     }
     /// 正在执行关闭淡出动画：期间冻结页面内容
     @State private var isClosing = false
@@ -192,7 +197,7 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(\.colorScheme, lyricsLayerVisible ? .dark : colorScheme)
+            .environment(\.colorScheme, lyricsMode ? .dark : colorScheme)
         }
         .background(background)
         .offset(y: max(0, dragOffset))
@@ -338,9 +343,9 @@ struct PlayerView: View {
                 )
             }
             // 歌词模式下压暗背景，保证白色歌词可读（和 Apple Music 一致）
+            // 用 lyricsMode 而非 lyricsLayerVisible：打开/收起待播清单时压暗程度不变，避免闪一下
             Color.black
-                .opacity(lyricsLayerVisible ? (colorScheme == .dark ? 0.28 : 0.52) : 0)
-                .animation(.easeInOut(duration: 0.25), value: lyricsLayerVisible)
+                .opacity(lyricsMode ? (colorScheme == .dark ? 0.28 : 0.52) : 0)
 
             LinearGradient(
                 stops: [
