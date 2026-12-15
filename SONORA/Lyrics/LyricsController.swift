@@ -15,6 +15,16 @@ final class LyricsController: ObservableObject {
         return !document.isEmpty
     }
 
+    private func cacheKey(for track: MusicTrack) -> String {
+        [
+            track.platform.rawValue,
+            track.songmid,
+            track.name,
+            track.singer,
+            String(Int(track.duration.rounded())),
+        ].joined(separator: "|")
+    }
+
     func clear() {
         loadToken = UUID()
         document = nil
@@ -26,6 +36,15 @@ final class LyricsController: ObservableObject {
     func load(track: MusicTrack, source: SourceManager, force: Bool = false) async {
         if !force, loadedTrackID == track.id, status == .loaded { return }
         if !force, loadedTrackID == track.id, case .loading = status { return }
+
+        let key = cacheKey(for: track)
+        if !force, let cached = LyricCache.shared.document(for: key) {
+            loadToken = UUID()
+            loadedTrackID = track.id
+            document = cached
+            status = .loaded
+            return
+        }
 
         let token = UUID()
         loadToken = token
@@ -53,6 +72,7 @@ final class LyricsController: ObservableObject {
                 return
             }
 
+            LyricCache.shared.setDocument(parsed, for: key)
             document = parsed
             status = .loaded
             DebugLog.write("[LYRIC] loaded \(track.name) lines=\(parsed.lines.count) source=\(parsed.source)")

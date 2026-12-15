@@ -7,7 +7,10 @@ final class LyricCache {
 
     private var storage: [String: [String: Any]] = [:]
     private var order: [String] = []
+    private var parsedStorage: [String: LyricsDocument] = [:]
+    private var parsedOrder: [String] = []
     private let limit = 60
+    private let parsedLimit = 40
 
     var count: Int { storage.count }
 
@@ -30,9 +33,31 @@ final class LyricCache {
         }
     }
 
+    /// 已解析歌词文档缓存：切回听过的歌时不再重复请求和解析。
+    func document(for key: String) -> LyricsDocument? {
+        guard let value = parsedStorage[key] else { return nil }
+        if let index = parsedOrder.firstIndex(of: key) {
+            parsedOrder.remove(at: index)
+            parsedOrder.append(key)
+        }
+        return value
+    }
+
+    func setDocument(_ value: LyricsDocument, for key: String) {
+        parsedStorage[key] = value
+        if let index = parsedOrder.firstIndex(of: key) { parsedOrder.remove(at: index) }
+        parsedOrder.append(key)
+        while parsedOrder.count > parsedLimit {
+            let old = parsedOrder.removeFirst()
+            parsedStorage.removeValue(forKey: old)
+        }
+    }
+
     func clear() {
         storage.removeAll()
         order.removeAll()
+        parsedStorage.removeAll()
+        parsedOrder.removeAll()
     }
 }
 
