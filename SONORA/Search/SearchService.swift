@@ -241,52 +241,72 @@ struct SearchService {
     // MARK: - QQ 音乐
 
     private func searchTX(keyword: String, page: Int, limit: Int) async throws -> [MusicTrack] {
-        var components = URLComponents(string: "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp")
-        components?.queryItems = [
-            URLQueryItem(name: "g_tk", value: "5381"),
-            URLQueryItem(name: "uin", value: "0"),
-            URLQueryItem(name: "format", value: "json"),
-            URLQueryItem(name: "inCharset", value: "utf-8"),
-            URLQueryItem(name: "outCharset", value: "utf-8"),
-            URLQueryItem(name: "notice", value: "0"),
-            URLQueryItem(name: "platform", value: "h5"),
-            URLQueryItem(name: "needNewCode", value: "1"),
-            URLQueryItem(name: "w", value: keyword),
-            URLQueryItem(name: "zhidaqu", value: "1"),
-            URLQueryItem(name: "catZhida", value: "1"),
-            URLQueryItem(name: "t", value: "0"),
-            URLQueryItem(name: "flag_qc", value: "0"),
-            URLQueryItem(name: "p", value: String(page)),
-            URLQueryItem(name: "n", value: String(limit)),
-            URLQueryItem(name: "remoteplace", value: "txt.mqq.all"),
+        // QQ 音乐新版搜索接口（musicu.fcg）；旧的 c.y.qq.com/soso/fcgi-bin/search_for_qq_cp 已失效返回 500
+        guard let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") else {
+            throw AppError.message("QQ 音乐搜索地址无效")
+        }
+        let payload: [String: Any] = [
+            "comm": ["ct": 19, "cv": 1859, "uin": "0"],
+            "req": [
+                "method": "DoSearchForQQMusicDesktop",
+                "module": "music.search.SearchCgiService",
+                "param": [
+                    "num_per_page": limit,
+                    "page_num": page,
+                    "query": keyword,
+                    "search_type": 0,
+                    "grp": 1,
+                ],
+            ],
         ]
-        guard let url = components?.url else { throw AppError.message("QQ 音乐搜索地址无效") }
-        let data = try await request(url, headers: [
-            "Referer": "https://y.qq.com/",
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
-        ])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = root["data"] as? [String: Any],
-              let song = payload["song"] as? [String: Any],
-              let list = song["list"] as? [[String: Any]] else {
-            throw AppError.message("QQ 音乐搜索返回格式不正确")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        // QQ 接口偶发限流：空结果时稍等重试一次
+        var list: [[String: Any]] = []
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                throw AppError.message("QQ 音乐搜索请求失败（HTTP \(code)）")
+            }
+            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let reqObj = root["req"] as? [String: Any],
+                  let dataObj = reqObj["data"] as? [String: Any],
+                  let body = dataObj["body"] as? [String: Any],
+                  let song = body["song"] as? [String: Any],
+                  let items = song["list"] as? [[String: Any]] else {
+                throw AppError.message("QQ 音乐搜索返回格式不正确")
+            }
+            list = items
+            if !list.isEmpty { break }
         }
         return list.compactMap { item -> MusicTrack? in
-            let songmid = stringValue(item["songmid"])
+            let songmid = stringValue(item["mid"])
             guard !songmid.isEmpty else { return nil }
-            let name = stringValue(item["songname"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
             let singers = (item["singer"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
-            let albumName = stringValue(item["albumname"])
-            let albumId = stringValue(item["albummid"])
+            let album = item["album"] as? [String: Any] ?? [:]
+            let albumName = stringValue(album["name"])
+            let albumId = stringValue(album["mid"])
             let seconds = intValue(item["interval"])
             let interval = Self.formatTime(seconds)
-            let mediaMid = stringValue(item["media_mid"]).isEmpty ? songmid : stringValue(item["media_mid"])
+            let file = item["file"] as? [String: Any] ?? [:]
+            let mediaMid = stringValue(file["media_mid"]).isEmpty ? songmid : stringValue(file["media_mid"])
             let types = qualityTypes(sizes: [
-                ("128k", intValue(item["size128"])),
-                ("320k", intValue(item["size320"])),
-                ("flac", intValue(item["sizeflac"])),
-                ("flac24bit", intValue(item["size_hires"])),
+                ("128k", intValue(file["size_128mp3"])),
+                ("320k", intValue(file["size_320mp3"])),
+                ("flac", intValue(file["size_flac"])),
+                ("flac24bit", intValue(file["size_hires"])),
             ])
             let image = albumId.isEmpty ? nil : URL(string: "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumId).jpg")
             return makeTrack(
@@ -301,7 +321,7 @@ struct SearchService {
                 types: types.types,
                 details: types.details,
                 extra: [
-                    "songId": item["songid"] ?? songmid,
+                    "songId": item["id"] ?? songmid,
                     "strMediaMid": mediaMid,
                     "albumMid": albumId,
                 ]
