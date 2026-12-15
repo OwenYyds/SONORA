@@ -438,6 +438,8 @@ final class PlaybackCoordinator: ObservableObject {
     private let downloads: DownloadManager
     private var isAutoAdvancing = false
     private var transientTask: Task<Void, Never>?
+    /// 每次用户/自动切歌递增；异步取地址和跨音源兜底只在 token 仍有效时才能落地。
+    private var playbackGeneration = 0
 
     init(player: PlayerEngine, sources: SourceManager, downloads: DownloadManager) {
         self.player = player
@@ -629,8 +631,18 @@ final class PlaybackCoordinator: ObservableObject {
 
     func dismissError() { errorMessage = nil }
 
+    private func beginPlaybackRequest() -> Int {
+        playbackGeneration &+= 1
+        return playbackGeneration
+    }
+
+    private func isCurrentPlayback(_ generation: Int) -> Bool {
+        generation == playbackGeneration
+    }
+
     private func playCurrent() async {
         guard queue.indices.contains(currentIndex) else { return }
+        let generation = beginPlaybackRequest()
         invalidTriedPlatforms.removeAll()
         let track = queue[currentIndex]
         errorMessage = nil
@@ -659,22 +671,25 @@ final class PlaybackCoordinator: ObservableObject {
         }
 
         do {
-            try await playOnline(track)
+            try await playOnline(track, generation: generation)
         } catch {
+            guard isCurrentPlayback(generation) else { return }
             DebugLog.write("[FALLBACK] \(track.name) [\(track.platform.rawValue)] \(error.localizedDescription)")
             // 兜底流程自己会用 tips 报告每一步结果，这里不再重复提示
-            if await tryFallback(from: track) {
+            if await tryFallback(from: track, generation: generation) {
                 return
             }
+            guard isCurrentPlayback(generation) else { return }
             DebugLog.write("[FALLBACK] gave up \(error.localizedDescription)")
         }
     }
 
-    private func playOnline(_ track: MusicTrack) async throws {
+    private func playOnline(_ track: MusicTrack, generation: Int) async throws {
         let preferred = AudioQuality(rawValue: UserDefaults.standard.string(forKey: "lx.preferredQuality") ?? "") ?? .k128
         let allowed = sources.supportedQualities(for: track.platform)
         let quality = track.effectiveQuality(preferred: preferred, allowed: allowed)
         let urlString = try await sources.musicURL(for: track, quality: quality)
+        guard isCurrentPlayback(generation) else { throw CancellationError() }
         guard let url = URL(string: urlString) else {
             throw AppError.message("音源返回的地址无效")
         }
@@ -683,7 +698,8 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     /// 跨音源兜底：当前源失败 → 逐个尝试其他源，每一步都用 tips 告知，间隔 1 秒
-    private func tryFallback(from original: MusicTrack) async -> Bool {
+    private func tryFallback(from original: MusicTrack, generation: Int) async -> Bool {
+        guard isCurrentPlayback(generation) else { return false }
         guard let info = sources.info else { return false }
         // 播放源优先级：网易云 / QQ 音乐优先，其余排后
         let priority: [MusicPlatform] = [.wy, .tx, .kg, .kw, .mg]
@@ -696,6 +712,7 @@ final class PlaybackCoordinator: ObservableObject {
 
         TipCenter.shared.error("《\(original.name)》当前音源（\(original.platform.title)）无法播放")
         await fallbackPause()
+        guard isCurrentPlayback(generation) else { return false }
 
         let queries = [
             "\(original.name) \(original.singer)".trimmingCharacters(in: .whitespacesAndNewlines),
@@ -709,18 +726,23 @@ final class PlaybackCoordinator: ObservableObject {
                 tint: .orange
             )
             await fallbackPause()
+            guard isCurrentPlayback(generation) else { return false }
 
             for query in queries {
-                guard let candidates = try? await SearchService.shared.search(
+                let candidates = try? await SearchService.shared.search(
                     platform: platform, keyword: query, page: 1, limit: 10
-                ) else { continue }
+                )
+                guard isCurrentPlayback(generation) else { return false }
+                guard let candidates else { continue }
 
                 for candidate in rankFallbackCandidates(candidates, original: original).prefix(5) {
                     let allowed = sources.supportedQualities(for: candidate.platform)
                     let quality = candidate.effectiveQuality(preferred: preferredQuality, allowed: allowed)
-                    guard let urlString = try? await sources.musicURL(for: candidate, quality: quality),
-                          let url = URL(string: urlString) else { continue }
+                    let urlString = try? await sources.musicURL(for: candidate, quality: quality)
+                    guard isCurrentPlayback(generation) else { return false }
+                    guard let urlString, let url = URL(string: urlString) else { continue }
 
+                    guard queue.indices.contains(currentIndex) else { return false }
                     queue[currentIndex] = candidate
                     saveQueue()
                     player.play(track: candidate, url: url, quality: quality)
@@ -734,8 +756,10 @@ final class PlaybackCoordinator: ObservableObject {
                 }
             }
 
+            guard isCurrentPlayback(generation) else { return false }
             TipCenter.shared.error("\(platform.title) 也没有找到可播放的版本")
             await fallbackPause()
+            guard isCurrentPlayback(generation) else { return false }
         }
 
         TipCenter.shared.error("所有音源都无法播放《\(original.name)》")
@@ -748,6 +772,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     private func handleInvalidDuration(_ track: MusicTrack) async {
         guard currentTrack?.id == track.id || player.current?.id == track.id else { return }
+        let generation = beginPlaybackRequest()
         invalidTriedPlatforms.insert(track.platform)
         guard invalidTriedPlatforms.count < 5 else {
             TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
@@ -756,7 +781,8 @@ final class PlaybackCoordinator: ObservableObject {
             return
         }
         TipCenter.shared.error("《\(track.name)》音源返回的音频异常（疑似广告片段），正在重新获取")
-        if await tryFallback(from: track) { return }
+        if await tryFallback(from: track, generation: generation) { return }
+        guard isCurrentPlayback(generation) else { return }
         TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
         player.stopForInvalidSource()
         invalidTriedPlatforms.removeAll()
