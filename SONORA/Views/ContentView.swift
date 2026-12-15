@@ -253,32 +253,57 @@ struct PlayerOverlayHost: View {
     @EnvironmentObject private var player: PlayerEngine
     @ObservedObject var presentation: PlayerPresentationModel
     var namespace: Namespace.ID
-    /// 播放页是否在屏（透明度不做动画：含 Metal 图层的层级做透明度动画会触发离屏合成，展开时严重掉帧）
-    @State private var overlayVisible = false
 
     var body: some View {
         if player.current != nil || player.lastPlayed != nil {
-            // 参照 Apple Music 的卡片式展开：底部锚定，卡片从 86% 高度弹性展开到全屏，
-            // 而不是整页从屏幕底部向上平移。这样待播清单和播放页始终是同一张卡片。
-            PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
-                .ignoresSafeArea(edges: .bottom)
-                .scaleEffect(presentation.isPresented ? 1 : 0.86, anchor: .bottom)
-                .animation(.spring(response: 0.36, dampingFraction: 0.86), value: presentation.isPresented)
-                .opacity(overlayVisible ? 1 : 0)
+            GeometryReader { proxy in
+                let fullSize = proxy.size
+                let fullRect = CGRect(origin: .zero, size: fullSize)
+                let containerFrame = proxy.frame(in: .global)
+                let miniGlobal = presentation.miniPlayerFrame
+                let hasMini = miniGlobal.width > 40 && miniGlobal.height > 20
+                let miniLocal = hasMini
+                    ? CGRect(
+                        x: miniGlobal.minX - containerFrame.minX,
+                        y: miniGlobal.minY - containerFrame.minY,
+                        width: miniGlobal.width,
+                        height: miniGlobal.height
+                    )
+                    : CGRect(x: 20, y: fullSize.height - 112, width: fullSize.width - 40, height: 56)
+
+                let shellFrame = presentation.isPresented ? fullRect : miniLocal
+                let safeTop = max(proxy.safeAreaInsets.top, 20)
+                let contentScale = max(0.84, min(0.96, miniLocal.width / max(1, fullSize.width)))
+                let contentCenter = presentation.isPresented
+                    ? CGPoint(x: fullSize.width * 0.5, y: fullSize.height * 0.5)
+                    : CGPoint(
+                        x: shellFrame.width * 0.5,
+                        y: (fullSize.height * contentScale) * 0.5 - (safeTop + 10) * contentScale
+                    )
+                let cornerRadius = presentation.isPresented
+                    ? 30
+                    : min(miniLocal.height * 0.5, 28)
+                let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
+
+                // 参考 GlowMusic 的 Zoom 转场：
+                // 外层 shell 是裁剪容器，从 mini player 胶囊矩形扩展/收缩到全屏；
+                // 内层播放页始终是全屏尺寸，通过轻微缩放 + 淡入淡出融进/融出 mini player。
+                ZStack(alignment: .topLeading) {
+                    PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
+                        .frame(width: fullSize.width, height: fullSize.height)
+                        .ignoresSafeArea(edges: .bottom)
+                        .scaleEffect(presentation.isPresented ? 1 : contentScale)
+                        .position(x: contentCenter.x, y: contentCenter.y)
+                        .opacity(presentation.isPresented ? 1 : 0)
+                        .animation(spring, value: presentation.isPresented)
+                }
+                .frame(width: shellFrame.width, height: shellFrame.height)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .position(x: shellFrame.midX, y: shellFrame.midY)
+                .animation(spring, value: presentation.isPresented)
                 .allowsHitTesting(presentation.isPresented)
-                .onChange(of: presentation.isPresented) { _, presented in
-                    if presented {
-                        overlayVisible = true
-                    } else {
-                        Task {
-                            try? await Task.sleep(nanoseconds: 330_000_000)
-                            if !presentation.isPresented { overlayVisible = false }
-                        }
-                    }
-                }
-                .onAppear {
-                    overlayVisible = presentation.isPresented
-                }
+            }
+            .ignoresSafeArea(edges: .bottom)
         }
     }
 }

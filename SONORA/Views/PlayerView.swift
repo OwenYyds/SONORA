@@ -389,8 +389,6 @@ struct PlayerView: View {
             )
         }
         .ignoresSafeArea()
-        // 卡片式播放页：背景圆角，展开时露出底层列表，和 Apple Music 的底部卡片一致。
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .animation(.easeInOut(duration: 0.45), value: player.current?.id)
     }
 

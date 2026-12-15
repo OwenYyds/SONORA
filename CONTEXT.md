@@ -24,7 +24,7 @@
 - **歌词 P0/P1/P2 已实现主要能力**：旧 Metal 歌词引擎（`SONORA/Stage/Metal/`，14 个文件）已删除（commit `3b114dc`），不要恢复；当前使用 `SONORA/Lyrics/` 下的 Core Animation 逐字歌词 + 静态快照转场。
   - 已支持 LRC / 增强 LRC / YRC / 基础 TTML 解析；LX 音源 `lyric` action 与酷我/酷狗/网易云兜底已恢复。
   - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。
-  - 转场优化：播放页采用底部锚定的圆角卡片式展开/收起（0.86 → 1.0 scale），待播清单与播放页同层级整体位移；歌词始终使用同一 CALayer 视图（不切快照），动画前先同步当前行；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
+  - 转场优化：播放页为全屏页面，外层 shell 以 mini player 胶囊矩形为起点/终点，在 mini player 与全屏之间缩放/裁剪展开与收起；播放页内容在 shell 内轻微缩放 + 淡入淡出，待播清单与播放页同层级整体移动。歌词始终使用同一 CALayer 视图（不切快照），动画前先同步当前行；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
   - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 径向光斑；无封面时用渐变兜底）。
   - 仍待打磨：非当前行真实高斯模糊、音频输出延迟补偿、歌词翻译开关。
   - 旧 Metal 实现仍可从 git 取回参考：`git checkout 8138b19 -- SONORA/Stage/Metal SONORA/Player/LyricsController.swift`
