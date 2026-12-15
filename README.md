@@ -45,7 +45,6 @@
 - 用 **JavaScriptCore** 运行 LX 的 `.js` 音源脚本，内置官方 `user-api-preload.js` 与原生桥（网络、MD5、AES、RSA、定时器）
 - 用 **AVPlayer** 做在线播放，支持后台播放、锁屏与灵动岛信息、系统音量、AirPlay
 - 用 **SwiftUI** 重写界面，整体对齐 Apple Music 的布局与交互（原生 Liquid Glass Tab 栏与底部迷你播放器配件）
-- 歌词由 **Metal 120Hz 歌词引擎**渲染（逐字扫光、长音辉光、景深滚屏）
 - 搜索默认按音源单选（网易云 / QQ音乐 优先），也可切换为聚合搜索，结果按音质优先排序
 
 App **不内置任何音源、Key 或音源链接**，音源由使用者自行导入，保存在 App 沙盒内。
@@ -60,7 +59,7 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 <tr>
 <td align="center"><img src="docs/screenshots/search.jpg" width="240"><br><sub>单源搜索（音源下拉 + 音质优先）</sub></td>
 <td align="center"><img src="docs/screenshots/charts.jpg" width="240"><br><sub>搜索页内嵌排行榜（液态玻璃卡片）</sub></td>
-<td align="center"><img src="docs/screenshots/player.jpg" width="240"><br><sub>播放页（Metal 歌词 + 音质/来源徽章）</sub></td>
+<td align="center"><img src="docs/screenshots/player.jpg" width="240"><br><sub>播放页（音质/来源徽章）</sub></td>
 </tr>
 <tr>
 <td align="center"><img src="docs/screenshots/playlist.jpg" width="240"><br><sub>播放列表详情（拼贴封面 + 随机/播放/下载）</sub></td>
@@ -113,17 +112,15 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 
 - AVPlayer 在线播放，跨音源自动降级：`酷我 → 酷狗 → QQ → 网易云 → 咪咕`（要求歌手匹配，避免串版本）
 - 后台音频、锁屏 / 灵动岛信息（封面、进度、上一首下一首）
-- **Metal 歌词引擎**（移植自 GlowMusic）：120Hz 逐字扫光、长音辉光、景深滚屏、滚屏弹簧物理；歌词居中显示
 - Apple Music 风格播放页：
   - 顶部小封面 + 歌名/歌手 + 收藏 + 更多菜单
-  - 歌词 / 封面（点击切换），待播清单内嵌在同一页面
+  - 大封面展示，待播清单内嵌在同一页面
   - 进度条 + 两侧时间，中间显示 **音质 · 音源** 徽章（如「♪ 无损 · 网易云」）
-  - 播放控制、系统音量条、歌词 / AirPlay / 待播清单
-- 待播清单内嵌在播放页（非独立层，无玻璃透出），顶部只有「随机播放」和「循环播放」
-- 多源歌词：音源 `lyric` → 酷我 → 酷狗（hash / 关键词）→ 网易云多候选
-- 歌词居中显示；翻译可在设置里开关
+  - 播放控制（按压缩放反馈）、系统音量条、AirPlay / 待播清单
+- 待播清单内嵌在播放页（非独立层，无玻璃透出），顶部只有「随机播放」和「循环播放」；单曲循环时播放列表按钮带「1」角标
 - 从迷你播放器位置向上滑入 / 向下收回，支持下拉关闭
-- 退出 App 后记住上次播放的歌曲：冷启动时迷你播放器与播放页以该曲占位，不点播放也能看到封面与歌词
+- 退出 App 后记住上次播放的歌曲：冷启动时迷你播放器与播放页以该曲占位，不点播放也能看到封面
+- **歌词**：当前版本已移除旧实现（原 Metal 歌词引擎），正在重新设计中
 - 播放地址缓存，可在设置里清空
 
 ### 媒体库
@@ -150,7 +147,7 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 - 下载：离线播放、左滑删除、封面与元数据本地保存
 - LX Music 数据同步（协议 v4）：AES-128-ECB + RSA-OAEP 认证，WebSocket 同步自定义歌单
   - 一键「开始同步」：本机没有歌单时直接拉取远端；本机已有歌单时与远端合并（同名单曲去重）后同步回服务器
-- 迷你播放条、播放结束自动下一首、播放地址与歌词缓存
+- 迷你播放条、播放结束自动下一首、播放地址缓存
 - 统一的全局 tips / 确认框：居中偏上显示，所有提示与二次确认（删除全部下载、移除歌单等）共用
 - 全局收起输入法：滑动任意列表或点击输入框 / 键盘以外的区域自动收起键盘
 
@@ -237,12 +234,11 @@ SONORA/
 │   ├── Search/
 │   │   └── SearchService.swift         # 多平台搜索、聚合排序、排行榜、歌单/歌手搜索
 │   ├── Player/
-│   │   ├── PlayerEngine.swift          # AVPlayer、Now Playing、播放队列与播放模式
-│   │   └── LyricsController.swift      # 多源歌词获取、解析、滚动定位
+│   │   └── PlayerEngine.swift          # AVPlayer、Now Playing、播放队列与播放模式
 │   ├── Views/
 │   │   ├── ContentView.swift           # Tab、设置页、歌单页、下载页
 │   │   ├── SearchView.swift            # 搜索页、排行榜页、歌单详情
-│   │   ├── PlayerView.swift            # 播放页、待播清单、歌词面板、音量条、AirPlay
+│   │   ├── PlayerView.swift            # 播放页、待播清单、音量条、AirPlay
 │   │   ├── LibraryView.swift           # 媒体库首页与歌手/专辑/歌曲
 │   │   ├── SourcesView.swift           # 音源管理页
 │   │   └── DesignSystem.swift          # Apple Music 风格设计变量与小组件
@@ -270,7 +266,6 @@ SONORA/
 | 播放 | `AVPlayer` + `AVAudioSession(.playback)` + 后台音频 |
 | 系统集成 | `MPNowPlayingInfoCenter`、`MPRemoteCommandCenter`、`MPVolumeView`、`AVRoutePickerView` |
 | 搜索 | 各平台公开接口并发请求，按 `名称|歌手` 归一化去重后打分排序 |
-| 歌词 | 音源 `lyric` 优先，失败按酷我 → 酷狗 → 网易云多候选回退 |
 | 同步 | LX Music 同步协议 v4：`AES-128-ECB` 传输加密 + `RSA-OAEP(SHA1)` 握手，WebSocket 通道 |
 | 界面 | SwiftUI，iOS 26/27 液态玻璃 Tab、Apple Music 风格设计变量（`DesignSystem.swift`） |
 
@@ -284,7 +279,7 @@ SONORA/
   - 下载歌曲与封面：`Library/Application Support/LXMusicDownloads/`
   - 歌单、设置：`UserDefaults`
 - 音源链接与 Key 只由使用者自己输入，仓库中不含任何真实音源信息
-- 网络请求只发生在：音源脚本下载、音源声明的内容接口、歌词接口、你配置的 LX 同步服务器
+- 网络请求只发生在：音源脚本下载、音源声明的内容接口、你配置的 LX 同步服务器
 
 ---
 
@@ -311,12 +306,6 @@ SONORA/
 <summary><b>某首歌播放失败 / 只有部分平台能播？</b></summary>
 
 App 会按 `酷狗 → 酷我 → QQ → 网易云 → 咪咕` 顺序自动降级并提示，全部失败通常是音源不支持该平台或版权限制。
-</details>
-
-<details>
-<summary><b>歌词显示「暂无歌词」？</b></summary>
-
-歌词来自音源与多个平台的公开接口，冷门歌曲、纯音乐、翻唱可能确实没有。
 </details>
 
 <details>

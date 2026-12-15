@@ -330,7 +330,6 @@ struct SettingsView: View {
     @EnvironmentObject private var sources: SourceManager
     @EnvironmentObject private var playlists: PlaylistStore
     @StateObject private var sync = LXSyncManager()
-    @AppStorage("lx.showLyricTranslation") private var showLyricTranslation = true
     @EnvironmentObject private var chrome: BottomChromeModel
     @State private var cacheSize: Int64 = 0
 
@@ -373,12 +372,6 @@ struct SettingsView: View {
 
                 } header: {
                     Text("音源")
-                }
-
-                Section {
-                    Toggle("显示歌词翻译", isOn: $showLyricTranslation)
-                } header: {
-                    Text("歌词")
                 }
 
                 Section {
@@ -445,7 +438,6 @@ struct SettingsView: View {
                     LabeledContent("缓存大小", value: cacheSizeText)
                     Button(role: .destructive) {
                         MusicURLCache.shared.clear()
-                        LyricCache.shared.clear()
                         URLCache.shared.removeAllCachedResponses()
                         CoverService.shared.clearCache()
                         refreshCacheSize()

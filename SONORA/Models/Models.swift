@@ -788,41 +788,6 @@ final class DownloadManager: ObservableObject {
 // MARK: - In-memory URL cache
 
 @MainActor
-final class LyricCache {
-    static let shared = LyricCache()
-
-    private var storage: [String: [String: Any]] = [:]
-    private var order: [String] = []
-    private let limit = 60
-
-    var count: Int { storage.count }
-
-    func value(for key: String) -> [String: Any]? {
-        guard let value = storage[key] else { return nil }
-        if let index = order.firstIndex(of: key) {
-            order.remove(at: index)
-            order.append(key)
-        }
-        return value
-    }
-
-    func set(_ value: [String: Any], for key: String) {
-        storage[key] = value
-        if let index = order.firstIndex(of: key) { order.remove(at: index) }
-        order.append(key)
-        while order.count > limit {
-            let old = order.removeFirst()
-            storage.removeValue(forKey: old)
-        }
-    }
-
-    func clear() {
-        storage.removeAll()
-        order.removeAll()
-    }
-}
-
-@MainActor
 final class MusicURLCache {
     static let shared = MusicURLCache()
 

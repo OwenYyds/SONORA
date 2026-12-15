@@ -107,9 +107,6 @@ struct PlayerPressStyle: ButtonStyle {
 }
 
 struct PlayerView: View {
-    /// 歌词显示总开关：暂时关闭（Metal 歌词舞台导致播放页弹出卡顿，先移除歌词显示）
-    static let lyricsDisplayEnabled = false
-
     var namespace: Namespace.ID? = nil
     @Binding var isPresented: Bool
     @EnvironmentObject private var player: PlayerEngine
@@ -121,35 +118,12 @@ struct PlayerView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var showQueue = false
     @State private var trackForPlaylist: MusicTrack?
-    @State private var showLyrics = false
-
-    /// 歌词层是否真正显示：播放列表打开时让位
-    /// 当前处于歌词模式（与待播清单开关无关）：决定深色外观与背景压暗
-    private var lyricsMode: Bool {
-        Self.lyricsDisplayEnabled && (isPresented || isClosing) && showLyrics && revealLyrics
-    }
-
-    private var lyricsLayerVisible: Bool {
-        // 关闭动画期间（isClosing）保持当前内容不变，避免淡出瞬间闪出封面
-        lyricsMode && !showQueue
-    }
-    /// 正在执行关闭淡出动画：期间冻结页面内容
-    @State private var isClosing = false
-    /// 播放页正在展开/收起：期间暂停 Metal 渲染，避免过渡动画掉帧
-    @State private var isTransitioning = false
-    /// 展开动画期间先显示封面，保证与迷你播放器封面的视觉连续
-    @State private var revealLyrics = false
     @State private var backgroundImage: UIImage?
     /// 预先算好的模糊背景（40x40 小图放大），比实时 .blur(radius:55) 便宜很多
     @State private var blurredBackground: UIImage?
-    @StateObject private var lyrics = LyricsController()
-    /// 歌词舞台控制器：由播放页常驻持有，切换歌词/封面/待播清单时不销毁重建
-    @State private var lyricController = MetalLyricStageController()
-    /// 已加载封面/歌词的歌曲 id：重复打开播放页时不重置，避免闪白
+    /// 已加载封面的歌曲 id：重复打开播放页时不重置，避免闪白
     @State private var loadedTrackID = ""
     @Environment(\.colorScheme) private var colorScheme
-
-    private var hasLyrics: Bool { lyrics.status == .loaded }
 
     /// 播放页显示的歌曲：正在播放优先，其次上次播放（占位状态）
     private var displayTrack: MusicTrack? {
@@ -158,20 +132,6 @@ struct PlayerView: View {
 
     var body: some View {
         ZStack {
-            // 歌词层铺满整屏，位于控件下方；播放页打开期间常驻挂载，仅切换可见性（避免重建 Metal 舞台）
-            if Self.lyricsDisplayEnabled, displayTrack != nil {
-                MetalLyricsView(
-                    controller: lyricController,
-                    lyrics: lyrics,
-                    player: player,
-                    track: displayTrack,
-                    coverImage: backgroundImage,
-                    isActive: lyricsLayerVisible,
-                    pauseRendering: isTransitioning
-                )
-                .ignoresSafeArea()
-            }
-
             VStack(spacing: 0) {
                 Capsule()
                     .fill(Color.primary.opacity(0.3))
@@ -214,7 +174,6 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(\.colorScheme, lyricsMode ? .dark : colorScheme)
         }
         .background(background)
         .offset(y: max(0, dragOffset))
@@ -253,70 +212,39 @@ struct PlayerView: View {
         .statusBarHidden(false)
         .onChange(of: isPresented) { _, presented in
             if presented {
-                isClosing = false
                 dragOffset = 0
-                // 歌词已加载：立即显示歌词，不再先闪封面
-                revealLyrics = showLyrics
-                isTransitioning = true
-                Task {
-                    try? await Task.sleep(nanoseconds: 360_000_000)
-                    isTransitioning = false
-                }
             } else {
-                // 淡出期间冻结内容（保持歌词/封面不变），淡出结束后再复位
-                isClosing = true
-                isTransitioning = true
+                // 收起动画结束后复位下拉位移
                 Task {
                     try? await Task.sleep(nanoseconds: 520_000_000)
                     guard !isPresented else { return }
-                    isClosing = false
-                    revealLyrics = false
                     dragOffset = 0
-                    isTransitioning = false
                 }
             }
-        }
-        .task(id: displayTrack?.id) {
-            // 预热 Metal 歌词舞台（MTKView + 渲染管线），打开播放页时不再现创建
-            guard Self.lyricsDisplayEnabled, displayTrack != nil else { return }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            _ = lyricController.makeOrReuseMTKView()
         }
         .task(id: displayTrack?.id) {
             guard let track = displayTrack else {
                 loadedTrackID = ""
                 backgroundImage = nil
                 blurredBackground = nil
-                showLyrics = false
-                lyrics.clear()
                 return
             }
-            // 同一首歌重复打开播放页：沿用已加载的封面与歌词，避免闪白
+            // 同一首歌重复打开播放页：沿用已加载的封面，避免闪白
             guard loadedTrackID != track.id else { return }
-            // 预加载：切歌后稍等片刻（让播放先起来），提前把封面 / 模糊背景 / 歌词准备好，
-            // 这样用户点开播放页时不再现下载封面、现解析歌词
+            // 预加载：切歌后稍等片刻（让播放先起来），提前把封面 / 模糊背景准备好，
+            // 这样用户点开播放页时不再现下载封面
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard displayTrack?.id == track.id else { return }
             loadedTrackID = track.id
             backgroundImage = nil
-            showLyrics = false
             backgroundImage = await CoverService.shared.image(for: track)
             guard displayTrack?.id == track.id else { return }
             blurredBackground = await Self.makeBlurredBackground(from: backgroundImage)
-            guard Self.lyricsDisplayEnabled else { return }
-            await lyrics.load(track: track, source: sources)
-            guard displayTrack?.id == track.id else { return }
-            // 默认：有歌词显示歌词，没有歌词显示封面
-            showLyrics = (lyrics.status == .loaded)
-            if showLyrics, isPresented { revealLyrics = true }
         }
         .task {
             #if DEBUG
             if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_QUEUE"] == "1" {
                 showQueue = true
-            }
-            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_LYRICS"] == "1", hasLyrics {
-                showLyrics = true
             }
             #endif
         }
@@ -377,11 +305,6 @@ struct PlayerView: View {
                     endPoint: .bottom
                 )
             }
-            // 歌词模式下压暗背景，保证白色歌词可读（和 Apple Music 一致）
-            // 用 lyricsMode 而非 lyricsLayerVisible：打开/收起待播清单时压暗程度不变，避免闪一下
-            Color.black
-                .opacity(lyricsMode ? (colorScheme == .dark ? 0.28 : 0.52) : 0)
-
             LinearGradient(
                 stops: [
                     .init(color: scrim.opacity(colorScheme == .dark ? 0.28 : 0.42), location: 0),
@@ -571,36 +494,13 @@ struct PlayerView: View {
     static let middleAreaHeight: CGFloat = 420
 
     private var contentArea: some View {
-        Group {
-            if lyricsLayerVisible {
-                // 歌词舞台已移到整屏层，这里留空保持布局高度
-                Color.clear
-            } else {
-                Group {
-                    if let namespace {
-                        TrackCover(
-                            track: player.current ?? player.lastPlayed ?? placeholderTrack,
-                            size: 300,
-                            cornerRadius: AM.largeCoverCorner
-                        )
-                    } else {
-                        TrackCover(
-                            track: player.current ?? player.lastPlayed ?? placeholderTrack,
-                            size: 300,
-                            cornerRadius: AM.largeCoverCorner
-                        )
-                    }
-                }
-                .shadow(color: .black.opacity(0.35), radius: 16, y: 10)
-            }
-        }
+        TrackCover(
+            track: player.current ?? player.lastPlayed ?? placeholderTrack,
+            size: 300,
+            cornerRadius: AM.largeCoverCorner
+        )
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 10)
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard hasLyrics else { return }
-            // 直接切换，不做透明度动画：Metal 歌词层常驻，动画 opacity 会每帧重合成
-            showLyrics.toggle()
-        }
     }
 
     // MARK: - 进度 / 控制 / 音量 / 底部
@@ -662,16 +562,6 @@ struct PlayerView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            bottomButton(systemImage: "text.quote", enabled: Self.lyricsDisplayEnabled && hasLyrics, highlighted: showLyrics && !showQueue) {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    if showQueue {
-                        showQueue = false
-                        showLyrics = true
-                    } else {
-                        showLyrics.toggle()
-                    }
-                }
-            }
             AirPlayRouteButton()
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
@@ -1038,109 +928,6 @@ struct TrackCover: View {
             Image(systemName: "music.note")
                 .font(.system(size: max(16, size * 0.28), weight: .light))
                 .foregroundStyle(Color.primary.opacity(0.9))
-        }
-    }
-}
-
-struct LyricsPanel: View {
-    @ObservedObject var lyrics: LyricsController
-    let track: MusicTrack?
-    let progressSeconds: Double
-    let onSeek: (Double) -> Void
-
-    @EnvironmentObject private var sources: SourceManager
-    @AppStorage("lx.showLyricTranslation") private var showTranslation = true
-    @State private var isUserScrolling = false
-
-    var body: some View {
-        ZStack {
-            switch lyrics.status {
-            case .idle, .loading:
-                VStack(spacing: 10) {
-                    ProgressView().tint(.primary)
-                    Text("正在加载歌词")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
-            case .unavailable(let message):
-                VStack(spacing: 8) {
-                    Image(systemName: "text.quote")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.secondary)
-                    Text(message)
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                    Text("轻点右上角图片按钮返回封面")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                }
-            case .loaded:
-                lyricsScroll
-            }
-        }
-        .task(id: track?.id) {
-            guard let track else { return }
-            await lyrics.load(track: track, source: sources)
-        }
-        .onAppear { lyrics.update(progress: progressSeconds) }
-        .onChange(of: progressSeconds) { _, value in
-            lyrics.update(progress: value)
-        }
-    }
-
-    private var lyricsScroll: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 16) {
-                    Color.clear.frame(height: 56)
-                    ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
-                        lineView(line, isActive: index == lyrics.currentIndex)
-                            .id(index)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                onSeek(line.time)
-                            }
-                    }
-                    Color.clear.frame(height: 72)
-                }
-                .padding(.horizontal, 4)
-            }
-
-            .onChange(of: lyrics.currentIndex) { _, index in
-                guard index >= 0, !isUserScrolling else { return }
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    proxy.scrollTo(index, anchor: .center)
-                }
-            }
-            .simultaneousGesture(
-                DragGesture().onChanged { _ in
-                    isUserScrolling = true
-                }.onEnded { _ in
-                    // 用户停止滚动 2 秒后恢复自动跟随
-                    Task {
-                        try? await Task.sleep(nanoseconds: 2_000_000_000)
-                        isUserScrolling = false
-                    }
-                }
-            )
-        }
-    }
-
-    private func lineView(_ line: LyricLine, isActive: Bool) -> some View {
-        VStack(alignment: .center, spacing: 3) {
-            Text(line.text.isEmpty ? "♪" : line.text)
-                .font(.system(size: isActive ? 22 : 17, weight: isActive ? .bold : .medium))
-                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.42))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .animation(.easeInOut(duration: 0.2), value: isActive)
-            if showTranslation, let translation = line.translation, !translation.isEmpty {
-                Text(translation)
-                    .font(.system(size: isActive ? 15 : 13))
-                    .foregroundStyle(isActive ? Color.primary.opacity(0.72) : Color.primary.opacity(0.32))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, alignment: .center)
-            }
         }
     }
 }

@@ -20,7 +20,6 @@ final class LXSourceRuntime: @unchecked Sendable {
     private var loadContinuation: CheckedContinuation<LXSourceInfo, Error>?
     private var loadTimeout: DispatchWorkItem?
     private var pendingRequests: [String: CheckedContinuation<String, Error>] = [:]
-    private var pendingPayloadRequests: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var requestTimeouts: [String: DispatchWorkItem] = [:]
     private var urlTasks: [String: URLSessionDataTask] = [:]
 
@@ -89,44 +88,6 @@ final class LXSourceRuntime: @unchecked Sendable {
                         "action": "musicUrl",
                         "info": [
                             "type": quality,
-                            "musicInfo": musicInfo,
-                        ],
-                    ],
-                ]
-                self.callJS(action: "request", object: data)
-            }
-        }
-    }
-
-    /// 请求歌词。返回音源 lyric action 的 data 对象（lyric / tlyric / rlyric / lxlyric）。
-    func lyric(source: String, musicInfo: [String: Any]) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                guard self.initInfo != nil, self.context != nil else {
-                    continuation.resume(throwing: AppError.message("音源尚未加载完成"))
-                    return
-                }
-                guard JSONSerialization.isValidJSONObject(musicInfo) else {
-                    continuation.resume(throwing: AppError.message("歌曲信息无法序列化"))
-                    return
-                }
-                let requestKey = UUID().uuidString
-                self.pendingPayloadRequests[requestKey] = continuation
-                let timeout = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let pending = self.pendingPayloadRequests.removeValue(forKey: requestKey) {
-                        pending.resume(throwing: AppError.message("歌词请求超时"))
-                    }
-                    self.requestTimeouts.removeValue(forKey: requestKey)?.cancel()
-                }
-                self.requestTimeouts[requestKey] = timeout
-                self.queue.asyncAfter(deadline: .now() + 20, execute: timeout)
-                let data: [String: Any] = [
-                    "requestKey": requestKey,
-                    "data": [
-                        "source": source,
-                        "action": "lyric",
-                        "info": [
                             "musicInfo": musicInfo,
                         ],
                     ],
@@ -292,22 +253,6 @@ final class LXSourceRuntime: @unchecked Sendable {
     private func handleScriptResponse(_ data: [String: Any]) {
         guard let requestKey = data["requestKey"] as? String else { return }
         requestTimeouts.removeValue(forKey: requestKey)?.cancel()
-
-        if let payloadContinuation = pendingPayloadRequests.removeValue(forKey: requestKey) {
-            let status = (data["status"] as? Bool) ?? false
-            guard status else {
-                let message = (data["errorMessage"] as? String) ?? "音源返回失败"
-                payloadContinuation.resume(throwing: AppError.message(message))
-                return
-            }
-            guard let result = data["result"] as? [String: Any],
-                  let payload = result["data"] as? [String: Any] else {
-                payloadContinuation.resume(throwing: AppError.message("音源没有返回歌词"))
-                return
-            }
-            payloadContinuation.resume(returning: payload)
-            return
-        }
 
         guard let continuation = pendingRequests.removeValue(forKey: requestKey) else { return }
         let status = (data["status"] as? Bool) ?? false
