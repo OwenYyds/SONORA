@@ -7,6 +7,8 @@ final class PlayerPresentationModel: ObservableObject {
     @Published var isPresented = false
     /// 迷你播放器在屏幕坐标系中的位置：播放页展开/收起动画以此为起点
     @Published var miniPlayerFrame: CGRect = .zero
+    /// Zoom 转场期间隐藏真实 mini player，避免和 shell 内的 mini player 快照重叠。
+    @Published var hidesMiniPlayer = false
 
     func updateMiniPlayerFrame(_ frame: CGRect) {
         guard frame.height > 1, abs(frame.minY - miniPlayerFrame.minY) > 0.5 || abs(frame.height - miniPlayerFrame.height) > 0.5 else { return }
@@ -62,6 +64,7 @@ struct ContentView: View {
                 player: player,
                 coordinator: coordinator,
                 isPresented: $playerPresentation.isPresented,
+                isHidden: playerPresentation.hidesMiniPlayer,
                 namespace: playerNamespace,
                 onFrameChange: { frame in
                     playerPresentation.updateMiniPlayerFrame(frame)
@@ -369,21 +372,26 @@ private struct PlayerOverlayShell: View {
         .onAppear {
             shellVisible = presentation.isPresented
             shellExpanded = presentation.isPresented
+            presentation.hidesMiniPlayer = presentation.isPresented
         }
         .onChange(of: presentation.isPresented) { _, presented in
             if presented {
+                // 真实 mini player 先隐藏，shell 内的快照接替它，避免两层重叠。
+                presentation.hidesMiniPlayer = true
                 shellVisible = true
                 // 先让 shell 在 mini player 位置出现一帧，再展开，避免直接跳到全屏。
                 DispatchQueue.main.async {
                     withAnimation(spring) { shellExpanded = true }
                 }
             } else {
+                presentation.hidesMiniPlayer = true
                 withAnimation(spring) { shellExpanded = false }
                 Task {
                     try? await Task.sleep(nanoseconds: 560_000_000)
                     guard !presentation.isPresented else { return }
-                    // 收起结束后隐藏 shell，把位置交还给真实 mini player。
+                    // shell 与真实 mini player 同一帧交接，避免收尾重叠/闪动。
                     shellVisible = false
+                    presentation.hidesMiniPlayer = false
                 }
             }
         }

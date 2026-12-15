@@ -8,6 +8,7 @@ struct MiniPlayerAccessoryView: View {
     @ObservedObject var player: PlayerEngine
     @ObservedObject var coordinator: PlaybackCoordinator
     @Binding var isPresented: Bool
+    var isHidden: Bool = false
     var namespace: Namespace.ID
     var onFrameChange: ((CGRect) -> Void)? = nil
 
@@ -72,6 +73,8 @@ struct MiniPlayerAccessoryView: View {
                 .foregroundStyle(.primary)
             }
             .padding(.horizontal, 12)
+            .opacity(isHidden ? 0 : 1)
+            .allowsHitTesting(!isHidden)
             .background(
                 GeometryReader { proxy in
                     Color.clear
