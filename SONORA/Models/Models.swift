@@ -1632,7 +1632,6 @@ extension SavedTrack {
 enum SearchScope: String, CaseIterable, Identifiable {
     case songs
     case playlists
-    case artists
 
     var id: String { rawValue }
 
@@ -1640,7 +1639,6 @@ enum SearchScope: String, CaseIterable, Identifiable {
         switch self {
         case .songs: return "单曲"
         case .playlists: return "歌单"
-        case .artists: return "歌手"
         }
     }
 }

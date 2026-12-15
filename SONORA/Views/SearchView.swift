@@ -58,7 +58,6 @@ struct SearchView: View {
     @State private var scope: SearchScope = .songs
     @AppStorage("lx.searchSource") private var searchSourceRaw = SearchSource.wy.rawValue
     @State private var playlistResults: [PlaylistResult] = []
-    @State private var artistResults: [ArtistResult] = []
 
     private var preferredQuality: AudioQuality {
         AudioQuality(rawValue: preferredQualityRaw) ?? .k128
@@ -243,7 +242,6 @@ struct SearchView: View {
         switch scope {
         case .songs: return !results.isEmpty
         case .playlists: return !playlistResults.isEmpty
-        case .artists: return !artistResults.isEmpty
         }
     }
 
@@ -251,7 +249,6 @@ struct SearchView: View {
         switch scope {
         case .songs: return "music.note"
         case .playlists: return "music.note.list"
-        case .artists: return "person.crop.circle"
         }
     }
 
@@ -276,7 +273,6 @@ struct SearchView: View {
         switch scope {
         case .songs: return results.first?.id
         case .playlists: return playlistResults.first?.id
-        case .artists: return artistResults.first?.id
         }
     }
 
@@ -293,10 +289,6 @@ struct SearchView: View {
                 case .playlists:
                     ForEach(playlistResults) { playlist in
                         playlistRow(playlist)
-                    }
-                case .artists:
-                    ForEach(artistResults) { artist in
-                        artistRow(artist)
                     }
                 }
                 if hasMore {
@@ -394,49 +386,6 @@ struct SearchView: View {
         }
     }
 
-    @ViewBuilder
-    private func artistRow(_ artist: ArtistResult) -> some View {
-        Button {
-            keyword = artist.name
-            scope = .songs
-        } label: {
-            HStack(spacing: 12) {
-                AsyncImage(url: artist.imageURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Circle()
-                            .fill(Color.secondary.opacity(0.12))
-                            .overlay(Image(systemName: "person.fill").foregroundStyle(.secondary))
-                    }
-                }
-                .frame(width: AM.rowCoverSize, height: AM.rowCoverSize)
-                .clipShape(Circle())
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(artist.name)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(artist.songCount > 0 ? "\(artist.platform.title) · \(artist.songCount) 首" : artist.platform.title)
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .listRowSeparator(.hidden)
-        .overlay(alignment: .bottom) {
-            AMHairline()
-                .padding(.leading, AM.rowCoverSize + 12)
-        }
-    }
 
     @ViewBuilder
     private func trackRow(_ track: MusicTrack) -> some View {
@@ -540,7 +489,6 @@ struct SearchView: View {
     private func clearResults() {
         results = []
         playlistResults = []
-        artistResults = []
         hasMore = false
         page = 1
     }
@@ -560,6 +508,24 @@ struct SearchView: View {
         errorMessage = nil
         switch scope {
         case .songs:
+            // 搜索词正好是某位歌手名：直接返回该歌手的热门歌曲
+            if reset {
+                let hot: [MusicTrack]?
+                if let platform = source.platform {
+                    hot = await SearchService.shared.artistHotSongs(platform: platform, keyword: text, limit: 30)
+                } else {
+                    hot = await SearchService.shared.artistHotSongsAll(keyword: text, limit: 30)
+                }
+                guard searchToken == token else { return }
+                if let hot, !hot.isEmpty {
+                    results = hot
+                    hasMore = false
+                    isSearching = false
+                    let snapshot = results
+                    Task { await enrichCovers(snapshot, token: token) }
+                    return
+                }
+            }
             let items: [MusicTrack]
             if let platform = source.platform {
                 items = (try? await SearchService.shared.search(platform: platform, keyword: text, page: page, limit: 30)) ?? []
@@ -591,21 +557,6 @@ struct SearchView: View {
             } else {
                 let existing = Set(playlistResults.map(\.id))
                 playlistResults.append(contentsOf: items.filter { !existing.contains($0.id) })
-            }
-            hasMore = !items.isEmpty
-        case .artists:
-            let items: [ArtistResult]
-            if let platform = source.platform {
-                items = (try? await SearchService.shared.searchArtists(platform: platform, keyword: text, page: page, limit: 30)) ?? []
-            } else {
-                items = await SearchService.shared.searchArtistsAll(keyword: text, page: page)
-            }
-            guard searchToken == token else { return }
-            if reset {
-                artistResults = items
-            } else {
-                let existing = Set(artistResults.map(\.id))
-                artistResults.append(contentsOf: items.filter { !existing.contains($0.id) })
             }
             hasMore = !items.isEmpty
         }
@@ -646,17 +597,6 @@ struct SearchView: View {
             guard searchToken == token, scope == requestedScope else { return }
             let existingPlaylists = Set(playlistResults.map(\.id))
             playlistResults.append(contentsOf: items.filter { !existingPlaylists.contains($0.id) })
-            hasMore = !items.isEmpty
-        case .artists:
-            let items: [ArtistResult]
-            if let platform = source.platform {
-                items = (try? await SearchService.shared.searchArtists(platform: platform, keyword: text, page: page, limit: 30)) ?? []
-            } else {
-                items = await SearchService.shared.searchArtistsAll(keyword: text, page: page)
-            }
-            guard searchToken == token, scope == requestedScope else { return }
-            let existingArtists = Set(artistResults.map(\.id))
-            artistResults.append(contentsOf: items.filter { !existingArtists.contains($0.id) })
             hasMore = !items.isEmpty
         }
     }

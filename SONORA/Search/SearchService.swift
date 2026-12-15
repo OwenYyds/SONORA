@@ -994,6 +994,232 @@ extension SearchService {
         }
     }
 
+    // MARK: - 歌手热门歌曲（搜索词正好是歌手名时返回该歌手的热门歌曲）
+
+    /// 单源：搜索词完全匹配某位歌手名时返回该歌手的热门歌曲；不是歌手名返回 nil
+    func artistHotSongs(platform: MusicPlatform, keyword: String, limit: Int = 30) async -> [MusicTrack]? {
+        let key = Self.normalizeForMatch(keyword)
+        guard !key.isEmpty else { return nil }
+        guard let artists = try? await searchArtists(platform: platform, keyword: keyword, page: 1, limit: 5) else { return nil }
+        guard let artist = artists.first(where: { Self.normalizeForMatch($0.name) == key }) else { return nil }
+        return await artistHotSongs(artist: artist, limit: limit)
+    }
+
+    /// 聚合：在所有支持歌手搜索的平台中找完全匹配的歌手，取优先级最高平台的热门歌曲
+    func artistHotSongsAll(keyword: String, limit: Int = 30) async -> [MusicTrack]? {
+        let key = Self.normalizeForMatch(keyword)
+        guard !key.isEmpty else { return nil }
+        let artists = await searchArtistsAll(keyword: keyword, page: 1, limit: 5, displayLimit: 10)
+        guard let artist = artists.first(where: { Self.normalizeForMatch($0.name) == key }) else { return nil }
+        return await artistHotSongs(artist: artist, limit: limit)
+    }
+
+    private func artistHotSongs(artist: ArtistResult, limit: Int) async -> [MusicTrack]? {
+        let songs: [MusicTrack]
+        switch artist.platform {
+        case .wy:
+            songs = (try? await wyArtistHotSongs(artistID: artist.rawID, limit: limit)) ?? []
+        case .kw:
+            songs = (try? await kwArtistHotSongs(artistID: artist.rawID, limit: limit)) ?? []
+        case .kg:
+            songs = (try? await kgArtistHotSongs(artistID: artist.rawID, limit: limit)) ?? []
+        case .tx, .mg:
+            // 没有公开的歌手热歌接口：退回按歌手名搜歌
+            songs = (try? await search(platform: artist.platform, keyword: artist.name, page: 1, limit: limit)) ?? []
+        }
+        return songs.isEmpty ? nil : songs
+    }
+
+    /// 网易云歌手热门歌曲
+    private func wyArtistHotSongs(artistID: String, limit: Int) async throws -> [MusicTrack] {
+        var components = URLComponents(string: "https://music.163.com/api/artist/top/song")
+        components?.queryItems = [
+            URLQueryItem(name: "id", value: artistID),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        guard let url = components?.url else { throw AppError.message("网易云歌手歌曲地址无效") }
+        let data = try await request(url, headers: [
+            "Referer": "https://music.163.com/",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
+        ])
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["songs"] as? [[String: Any]] else {
+            throw AppError.message("网易云歌手歌曲返回格式不正确")
+        }
+        return Array(list.prefix(limit)).compactMap { item -> MusicTrack? in
+            let songmid = stringValue(item["id"])
+            guard !songmid.isEmpty else { return nil }
+            let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let singers = (item["ar"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            let album = item["al"] as? [String: Any] ?? [:]
+            let albumName = stringValue(album["name"])
+            let albumId = stringValue(album["id"])
+            let duration = doubleValue(item["dt"]) / 1000
+            let interval = Self.formatTime(Int(duration))
+            let imageText = stringValue(album["picUrl"])
+            let types = qualityTypes(sizes: [
+                ("128k", item["l"] == nil ? 0 : 1),
+                ("320k", item["h"] == nil ? 0 : 1),
+                ("flac", item["sq"] == nil ? 0 : 1),
+            ])
+            return makeTrack(
+                platform: .wy,
+                songmid: songmid,
+                name: name,
+                singer: singers.joined(separator: "、"),
+                albumName: albumName,
+                albumId: albumId,
+                interval: interval,
+                imageURL: URL(string: imageText),
+                types: types.types,
+                details: types.details,
+                extra: ["copyrightId": ""]
+            )
+        }
+    }
+
+    /// 酷我歌手热门歌曲
+    private func kwArtistHotSongs(artistID: String, limit: Int) async throws -> [MusicTrack] {
+        var components = URLComponents(string: "http://wapi.kuwo.cn/api/www/artist/artistMusic")
+        components?.queryItems = [
+            URLQueryItem(name: "artistid", value: artistID),
+            URLQueryItem(name: "pn", value: "1"),
+            URLQueryItem(name: "rn", value: String(limit)),
+            URLQueryItem(name: "httpsStatus", value: "1"),
+        ]
+        guard let url = components?.url else { throw AppError.message("酷我歌手歌曲地址无效") }
+        let data = try await request(url, headers: [
+            "Referer": "http://www.kuwo.cn/",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15",
+            "Cookie": "kw_token=SONORA",
+            "csrf": "SONORA",
+        ])
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any],
+              let list = payload["list"] as? [[String: Any]] else {
+            throw AppError.message("酷我歌手歌曲返回格式不正确")
+        }
+        return list.compactMap { item -> MusicTrack? in
+            let rawID = stringValue(item["musicrid"])
+            let songmid = rawID.replacingOccurrences(of: "MUSIC_", with: "")
+            guard !songmid.isEmpty else { return nil }
+            let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let singer = stringValue(item["artist"]).replacingOccurrences(of: "&", with: "、")
+            let albumName = stringValue(item["album"])
+            let albumId = stringValue(item["albumid"])
+            let seconds = Int(doubleValue(item["duration"]))
+            let interval = Self.formatTime(seconds)
+            let hasLossless = (item["hasLossless"] as? Bool) ?? (intValue(item["hasLossless"]) == 1)
+            let types = qualityTypes(sizes: [
+                ("128k", 1),
+                ("320k", 1),
+                ("flac", hasLossless ? 1 : 0),
+            ])
+            var imageText = stringValue(item["pic"])
+            if imageText.hasPrefix("http://") { imageText = "https://" + String(imageText.dropFirst(7)) }
+            return makeTrack(
+                platform: .kw,
+                songmid: songmid,
+                name: name,
+                singer: singer,
+                albumName: albumName,
+                albumId: albumId,
+                interval: interval,
+                imageURL: URL(string: imageText),
+                types: types.types,
+                details: types.details,
+                extra: ["copyrightId": ""]
+            )
+        }
+    }
+
+    /// 酷狗歌手热门歌曲
+    private func kgArtistHotSongs(artistID: String, limit: Int) async throws -> [MusicTrack] {
+        var components = URLComponents(string: "http://mobilecdn.kugou.com/api/v3/singer/song")
+        components?.queryItems = [
+            URLQueryItem(name: "singerid", value: artistID),
+            URLQueryItem(name: "page", value: "1"),
+            URLQueryItem(name: "pagesize", value: String(limit)),
+            URLQueryItem(name: "version", value: "9108"),
+        ]
+        guard let url = components?.url else { throw AppError.message("酷狗歌手歌曲地址无效") }
+        let data = try await request(url, headers: ["User-Agent": "Mozilla/5.0"])
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any],
+              let list = payload["info"] as? [[String: Any]] else {
+            throw AppError.message("酷狗歌手歌曲返回格式不正确")
+        }
+        // 酷狗歌手歌曲接口不带封面：按专辑 id 并发取专辑封面
+        var covers: [String: URL] = [:]
+        let albumIDs = Set(list.map { stringValue($0["album_id"]) }.filter { !$0.isEmpty })
+        await withTaskGroup(of: (String, URL?).self) { group in
+            for albumID in albumIDs {
+                group.addTask { [self] in
+                    (albumID, await kgAlbumCover(albumID: albumID))
+                }
+            }
+            for await (albumID, url) in group {
+                if let url { covers[albumID] = url }
+            }
+        }
+        return list.compactMap { item -> MusicTrack? in
+            let parts = Self.splitKGFileName(stringValue(item["filename"]))
+            let name = parts.name
+            guard !name.isEmpty else { return nil }
+            let songmid = stringValue(item["audio_id"])
+            guard !songmid.isEmpty else { return nil }
+            let singer = parts.singer.isEmpty ? stringValue(item["singername"]) : parts.singer
+            let albumName = stringValue(item["album_name"])
+            let albumId = stringValue(item["album_id"])
+            let seconds = intValue(item["duration"])
+            let interval = Self.formatTime(seconds)
+            let hash = stringValue(item["hash"]).uppercased()
+            let quality = Self.parseKGQuality([
+                "FileHash": hash,
+                "FileSize": item["filesize"] ?? 0,
+                "HQFileHash": item["320hash"] ?? "",
+                "HQFileSize": item["320filesize"] ?? 0,
+                "SQFileHash": item["sqhash"] ?? "",
+                "SQFileSize": item["sqfilesize"] ?? 0,
+            ])
+            return makeTrack(
+                platform: .kg,
+                songmid: songmid,
+                name: name,
+                singer: singer,
+                albumName: albumName,
+                albumId: albumId,
+                interval: interval,
+                imageURL: covers[albumId],
+                types: quality.types,
+                details: quality.details,
+                extra: [
+                    "hash": hash,
+                    "albumAudioId": stringValue(item["album_audio_id"]),
+                ]
+            )
+        }
+    }
+
+    /// 酷狗专辑封面
+    private func kgAlbumCover(albumID: String) async -> URL? {
+        var components = URLComponents(string: "http://mobilecdn.kugou.com/api/v3/album/info")
+        components?.queryItems = [
+            URLQueryItem(name: "albumid", value: albumID),
+            URLQueryItem(name: "version", value: "9108"),
+        ]
+        guard let url = components?.url,
+              let data = try? await request(url, headers: ["User-Agent": "Mozilla/5.0"]),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any] else { return nil }
+        var imageText = stringValue(payload["imgurl"]).replacingOccurrences(of: "{size}", with: "240")
+        guard !imageText.isEmpty else { return nil }
+        if imageText.hasPrefix("http://") { imageText = "https://" + String(imageText.dropFirst(7)) }
+        return URL(string: imageText)
+    }
+
     /// 酷狗新版接口只给 filename（"歌手 - 歌名"），这里拆开
     static func splitKGFileName(_ text: String) -> (singer: String, name: String) {
         guard let range = text.range(of: " - ") else {
