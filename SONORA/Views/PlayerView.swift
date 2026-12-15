@@ -799,18 +799,13 @@ private struct PlayerProgressBlock: View {
                     .font(.system(size: 11, weight: .semibold))
                 Text(Self.qualityLabel(quality))
                     .font(.system(size: 12, weight: .semibold))
-                Text("·")
-                    .font(.system(size: 12, weight: .semibold))
-                    .opacity(0.6)
-                Text(track.platform.title)
-                    .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(.primary.opacity(0.72))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(.ultraThinMaterial, in: Capsule())
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(Self.qualityLabel(quality)) \(track.platform.title)")
+            .accessibilityLabel(Self.qualityLabel(quality))
         }
     }
 

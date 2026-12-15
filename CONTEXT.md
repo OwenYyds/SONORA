@@ -136,7 +136,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 - 状态：`showQueue`、`dragOffset`（`@State`，下拉关闭用）、`backgroundImage`、`blurredBackground`（40x40 放大模糊，静态图）、`loadedTrackID`
 - `.task(id: displayTrack?.id)`：切歌后延迟 250ms 预加载封面 + 模糊背景 + 歌词（歌词后台解析）
 - `contentArea`：大封面 300pt（`AM.largeCoverCorner`）
-- `progressBlock` → `PlayerProgressBlock`（Slider + 左右时间 + 中间「♪ 音质 · 音源」徽章）
+- `progressBlock` → `PlayerProgressBlock`（Slider + 左右时间 + 中间「♪ 音质」徽章，只显示音质，不显示来源）
 - `controls`：上一首 / 播放暂停 / 下一首，`PlayerPressStyle` 按压反馈（0.90 缩放）
 - `volumeBlock`：`VolumeSlider`（`VolumeController` 包装 `MPVolumeView`）
 - `bottomBar`：AirPlay（`AirPlayRouteButton`）+ 待播清单按钮（高亮白底圆；`repeatMode == .one` 时带「1」角标）
@@ -330,7 +330,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 - 播放页控件按压反馈用 `PlayerPressStyle`（0.90 缩放 + 0.12s easeOut）
 - 图标优先 SF Symbols，Apple Music 风格单色细线图标
 - 播放页转场：只动画 `.offset`（从迷你播放器位置滑入/滑出），**不要给包含 UIKit 视图（MTKView 等）的层级做 `scaleEffect` / `clipShape` / 透明度动画**（实测会导致 Metal 层空白、安全区被裁、掉帧）
-- 进度条：`PlayerProgressBlock`（Slider + 时间 + 音质/音源徽章）；不要让它订阅 `PlayerEngine` 整体变化
+- 进度条：`PlayerProgressBlock`（Slider + 时间 + 音质徽章）；不要让它订阅 `PlayerEngine` 整体变化
 - 不要在 `body` 里创建重型对象（Timer.publish、CIContext、UIImage 解码等）；大计算放 `Task.detached` 或异步方法
 - 大型 `View.body` 容易触发 Swift 类型检查超时：复杂逻辑抽成私有方法/小视图；字符串插值尽量简单（`String(describing:)` / `String(i)`）
 
