@@ -67,6 +67,12 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
     }
 
+    /// 恢复队列后同步占位曲目（迷你播放器 / 播放页显示）
+    func setPlaceholderTrack(_ track: MusicTrack) {
+        lastPlayed = track
+        saveLastPlayed(track)
+    }
+
     private func loadLastPlayed() {
         guard let data = UserDefaults.standard.data(forKey: Self.lastPlayedKey),
               let saved = try? JSONDecoder().decode(SavedTrack.self, from: data) else { return }
@@ -404,6 +410,7 @@ final class PlaybackCoordinator: ObservableObject {
         self.downloads = downloads
         isShuffle = UserDefaults.standard.bool(forKey: "lx.isShuffle")
         repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "lx.repeatMode") ?? "") ?? .off
+        restoreQueue()
         player.onPlaybackFinished = { [weak self] in
             guard let self else { return }
             Task { @MainActor in await self.handleTrackEnded() }
@@ -430,6 +437,47 @@ final class PlaybackCoordinator: ObservableObject {
         return queue[currentIndex]
     }
 
+    // MARK: - 队列持久化（重新打开 App 继续上次歌单）
+
+    private static let savedQueueKey = "lx.savedQueue"
+    private static let savedQueueIndexKey = "lx.savedQueueIndex"
+
+    /// 恢复上次退出时的播放队列与当前歌曲
+    private func restoreQueue() {
+        guard let data = UserDefaults.standard.data(forKey: Self.savedQueueKey),
+              let saved = try? JSONDecoder().decode([SavedTrack].self, from: data),
+              !saved.isEmpty else { return }
+        let tracks = saved.map(\.musicTrack)
+        queue = tracks
+        let index = UserDefaults.standard.integer(forKey: Self.savedQueueIndexKey)
+        currentIndex = min(max(0, index), tracks.count - 1)
+        // 占位曲目与队列当前项保持一致（迷你播放器 / 播放页显示的歌就是继续播放的那首）
+        if queue.indices.contains(currentIndex) {
+            player.setPlaceholderTrack(queue[currentIndex])
+        }
+    }
+
+    /// 保存当前队列与播放位置
+    private func saveQueue() {
+        guard !queue.isEmpty else { return }
+        let saved = queue.map { SavedTrack(track: $0) }
+        if let data = try? JSONEncoder().encode(saved) {
+            UserDefaults.standard.set(data, forKey: Self.savedQueueKey)
+        }
+        UserDefaults.standard.set(currentIndex, forKey: Self.savedQueueIndexKey)
+    }
+
+    /// 继续上次退出时的歌单：从上次所在歌曲开始播放整个队列
+    func resumeLastQueue() async {
+        guard !queue.isEmpty else {
+            if let last = player.lastPlayed {
+                await play(track: last, queue: [last])
+            }
+            return
+        }
+        await playAt(min(max(0, currentIndex), queue.count - 1))
+    }
+
     func play(track: MusicTrack, queue newQueue: [MusicTrack]) async {
         var list = newQueue
         if list.isEmpty { list = [track] }
@@ -438,6 +486,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
         queue = list
         currentIndex = list.firstIndex(where: { $0.id == track.id }) ?? 0
+        saveQueue()
         await playCurrent()
     }
 
@@ -450,12 +499,14 @@ final class PlaybackCoordinator: ObservableObject {
         guard !tracks.isEmpty else { return }
         queue = tracks
         currentIndex = records.firstIndex(where: { $0.id == record.id }) ?? 0
+        saveQueue()
         await playCurrent()
     }
 
     func playAt(_ index: Int) async {
         guard queue.indices.contains(index) else { return }
         currentIndex = index
+        saveQueue()
         await playCurrent()
     }
 
@@ -477,6 +528,7 @@ final class PlaybackCoordinator: ObservableObject {
             // 已经是最后一首且不循环：停在当前
             return
         }
+        saveQueue()
         await playCurrent()
     }
 
@@ -504,6 +556,7 @@ final class PlaybackCoordinator: ObservableObject {
             return
         }
         DebugLog.write("[AUTO] next index=\(currentIndex)")
+        saveQueue()
         await playCurrent()
     }
 
@@ -522,6 +575,7 @@ final class PlaybackCoordinator: ObservableObject {
         } else {
             currentIndex = (currentIndex - 1 + queue.count) % queue.count
         }
+        saveQueue()
         await playCurrent()
     }
 
@@ -633,6 +687,7 @@ final class PlaybackCoordinator: ObservableObject {
                           let url = URL(string: urlString) else { continue }
 
                     queue[currentIndex] = candidate
+                    saveQueue()
                     player.play(track: candidate, url: url, quality: quality)
                     DebugLog.write("[FALLBACK] \(original.platform.rawValue) \(original.name)/\(original.singer) -> \(candidate.platform.rawValue) \(candidate.name)/\(candidate.singer)")
                     TipCenter.shared.show(

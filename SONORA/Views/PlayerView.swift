@@ -523,8 +523,9 @@ struct PlayerView: View {
             Button {
                 if player.current != nil {
                     player.toggle()
-                } else if let last = player.lastPlayed {
-                    Task { await coordinator.play(track: last, queue: [last]) }
+                } else if player.lastPlayed != nil {
+                    // 占位状态：继续上次退出时的歌单
+                    Task { await coordinator.resumeLastQueue() }
                 }
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
