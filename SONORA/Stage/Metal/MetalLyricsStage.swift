@@ -31,7 +31,7 @@ struct MetalLyricsView: View {
             .onChange(of: isActive) { _, active in
                 controller.setLyricsLayerVisible(active)
                 controller.updateOptions(pausedVisual: !active || pauseRendering)
-                if active {
+                if active, controller.loadedTrackID != (track?.id ?? "") {
                     Task { await prepare() }
                 }
                 pushClock()
@@ -52,7 +52,7 @@ struct MetalLyricsView: View {
                 }
                 controller.applyRenderProfile(.balanced)
                 controller.setLyricsLayerVisible(isActive)
-                if isActive { Task { await prepare() } }
+                if controller.loadedTrackID != (track?.id ?? "") { Task { await prepare() } }
                 pushClock()
             }
             .onDisappear {
@@ -61,8 +61,10 @@ struct MetalLyricsView: View {
             }
     }
 
+    /// 把当前曲目的歌词装进 Metal 舞台。
+    /// 不要求歌词层可见：播放页收起时也预加载（渲染保持暂停），这样打开播放页时不再现建字形图集
     private func prepare() async {
-        guard isActive, let track else { return }
+        guard let track else { return }
         if controller.loadedTrackID != track.id {
             // 切歌：先清空舞台，避免继续显示上一首的歌词
             controller.loadTrack(
@@ -84,7 +86,7 @@ struct MetalLyricsView: View {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 waited += 1
             }
-            guard isActive, controller.loadedTrackID == track.id else { return }
+            guard controller.loadedTrackID == track.id else { return }
             let content = lyrics.rawLyric.isEmpty ? lyrics.rawWordLyric : lyrics.rawLyric
             // 无歌词：保持空白舞台（不显示上一首歌词）
             guard !content.isEmpty else { return }

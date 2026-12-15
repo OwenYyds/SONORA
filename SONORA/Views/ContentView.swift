@@ -253,6 +253,8 @@ struct PlayerOverlayHost: View {
     @EnvironmentObject private var player: PlayerEngine
     @ObservedObject var presentation: PlayerPresentationModel
     var namespace: Namespace.ID
+    /// 播放页是否在屏（透明度不做动画：含 Metal 图层的层级做透明度动画会触发离屏合成，展开时严重掉帧）
+    @State private var overlayVisible = false
 
     var body: some View {
         if player.current != nil || player.lastPlayed != nil {
@@ -262,10 +264,23 @@ struct PlayerOverlayHost: View {
             let hiddenOffset: CGFloat = hasFrame ? frame.minY : 110
 
             PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
-                .opacity(presentation.isPresented ? 1 : 0)
                 .offset(y: presentation.isPresented ? 0 : hiddenOffset)
-                .allowsHitTesting(presentation.isPresented)
                 .animation(.easeOut(duration: 0.30), value: presentation.isPresented)
+                .opacity(overlayVisible ? 1 : 0)
+                .allowsHitTesting(presentation.isPresented)
+                .onChange(of: presentation.isPresented) { _, presented in
+                    if presented {
+                        overlayVisible = true
+                    } else {
+                        Task {
+                            try? await Task.sleep(nanoseconds: 330_000_000)
+                            if !presentation.isPresented { overlayVisible = false }
+                        }
+                    }
+                }
+                .onAppear {
+                    overlayVisible = presentation.isPresented
+                }
         }
     }
 }

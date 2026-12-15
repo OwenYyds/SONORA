@@ -543,7 +543,9 @@ final class CoverService {
         guard let url = sourceURL else { return nil }
         guard let (data, response) = try? await session.data(from: url),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let image = UIImage(data: data) else { return nil }
+              let raw = UIImage(data: data) else { return nil }
+        // 在后台把位图解码好，避免播放页首次绘制封面时在主线程解码
+        let image = await raw.byPreparingForDisplay() ?? raw
         imageCache.setObject(image, forKey: key)
         return image
     }

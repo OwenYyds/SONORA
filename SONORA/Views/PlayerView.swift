@@ -279,9 +279,7 @@ struct PlayerView: View {
             try? await Task.sleep(nanoseconds: 250_000_000)
             _ = lyricController.makeOrReuseMTKView()
         }
-        .task(id: "\(displayTrack?.id ?? "")|\(isPresented)") {
-            // 播放页未展开时不做封面模糊 / 歌词加载，避免后台无谓开销
-            guard isPresented else { return }
+        .task(id: displayTrack?.id) {
             guard let track = displayTrack else {
                 loadedTrackID = ""
                 backgroundImage = nil
@@ -292,12 +290,18 @@ struct PlayerView: View {
             }
             // 同一首歌重复打开播放页：沿用已加载的封面与歌词，避免闪白
             guard loadedTrackID != track.id else { return }
+            // 预加载：切歌后稍等片刻（让播放先起来），提前把封面 / 模糊背景 / 歌词准备好，
+            // 这样用户点开播放页时不再现下载封面、现解析歌词
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard displayTrack?.id == track.id else { return }
             loadedTrackID = track.id
             backgroundImage = nil
             showLyrics = false
             backgroundImage = await CoverService.shared.image(for: track)
+            guard displayTrack?.id == track.id else { return }
             blurredBackground = await Self.makeBlurredBackground(from: backgroundImage)
             await lyrics.load(track: track, source: sources)
+            guard displayTrack?.id == track.id else { return }
             // 默认：有歌词显示歌词，没有歌词显示封面
             showLyrics = (lyrics.status == .loaded)
             if showLyrics, isPresented { revealLyrics = true }
