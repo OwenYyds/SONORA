@@ -179,7 +179,9 @@ final class AudioEnergyAnalyzer: @unchecked Sendable {
         func normalized(_ sum: Float, _ count: Float) -> Float {
             guard count > 0 else { return 0 }
             let rms = sqrt(sum / count)
-            return min(1, max(0, log1p(rms * 0.2) / 3.0))
+            // 之前的 log1p 压缩过强，音乐正常响度下只有 0.03~0.3，背景几乎不动。
+            // 用 sqrt 保留动态范围，让常规歌曲也能稳定落在 0.2~0.9。
+            return min(1, max(0, sqrt(rms) * 0.28))
         }
 
         let bassValue = normalized(bass, bassCount)

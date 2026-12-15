@@ -5,6 +5,8 @@ struct LyricWord: Equatable {
     let text: String
     let start: Double
     let end: Double
+    /// true 表示没有逐字时间，由解析器按文本长度估算；渲染层可据此改用整行连续扫光。
+    var isEstimated: Bool = false
 }
 
 /// 一行歌词。`words` 始终非空，保证渲染层可以用同一套逻辑处理逐字和逐行歌词。

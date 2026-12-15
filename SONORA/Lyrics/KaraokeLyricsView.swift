@@ -408,6 +408,17 @@ private final class LyricLineNode {
         let mask: CAGradientLayer
     }
 
+    struct HighlightRow {
+        let container: CALayer
+        let mask: CAGradientLayer
+        let tokens: [Token]
+    }
+
+    struct BaseToken {
+        let token: Token
+        let layer: CATextLayer
+    }
+
     let line: LyricLine
     let container = CALayer()
     let width: CGFloat
@@ -421,12 +432,15 @@ private final class LyricLineNode {
     private let rowHeight: CGFloat
     private let translationHeight: CGFloat
     private let translationText: String?
-    private var baseLayers: [CATextLayer] = []
+    private var baseLayers: [BaseToken] = []
     private var translationLayer: CATextLayer?
     private var highlights: [Highlight] = []
+    private var highlightRows: [HighlightRow] = []
     private var isActive = false
 
     private let feather: CGFloat = 0.10
+    private let continuousFeather: CGFloat = 0.07
+    private let usesContinuousHighlight: Bool
 
     init(line: LyricLine, width: CGFloat, font: UIFont, translationFont: UIFont, contentsScale: CGFloat) {
         self.line = line
@@ -484,6 +498,7 @@ private final class LyricLineNode {
         self.translationText = translationText
         self.translationHeight = translationHeight
         self.height = rowsHeight + (translationText == nil ? 0 : 4 + translationHeight)
+        self.usesContinuousHighlight = !normalizedWords.isEmpty && normalizedWords.allSatisfy { $0.isEstimated }
         self.container.masksToBounds = false
 
         buildBaseLayers(rowsHeight: rowsHeight)
@@ -509,7 +524,7 @@ private final class LyricLineNode {
                 if !buffer.isEmpty, candidateWidth > maxWidth {
                     let start = word.start + duration * Double(chunkStartIndex) / Double(total)
                     let end = word.start + duration * Double(index) / Double(total)
-                    result.append(LyricWord(text: buffer, start: start, end: max(start + 0.01, end)))
+                    result.append(LyricWord(text: buffer, start: start, end: max(start + 0.01, end), isEstimated: word.isEstimated))
                     buffer = String(char)
                     chunkStartIndex = index
                 } else {
@@ -518,7 +533,7 @@ private final class LyricLineNode {
             }
             if !buffer.isEmpty {
                 let start = word.start + duration * Double(chunkStartIndex) / Double(total)
-                result.append(LyricWord(text: buffer, start: start, end: word.end))
+                result.append(LyricWord(text: buffer, start: start, end: word.end, isEstimated: word.isEstimated))
             }
         }
         return result
@@ -528,19 +543,20 @@ private final class LyricLineNode {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let color = UIColor.label.withAlphaComponent(0.34)
-        for row in rows {
+        // 基础文本也按 token 建层，和高亮层使用完全相同的 x/宽度，避免整行文本与逐字高亮错位。
+        for token in tokens where !token.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let layer = CATextLayer()
-            layer.string = NSAttributedString(string: row.text, attributes: [
+            layer.string = NSAttributedString(string: token.text, attributes: [
                 .font: font,
                 .foregroundColor: color,
             ])
-            layer.frame = CGRect(x: 0, y: row.y, width: width, height: row.height)
+            layer.frame = CGRect(x: token.x, y: token.y, width: token.width, height: rowHeight)
             layer.contentsScale = contentsScale
             layer.isWrapped = false
-            layer.truncationMode = .end
+            layer.truncationMode = .none
             layer.alignmentMode = .left
             container.addSublayer(layer)
-            baseLayers.append(layer)
+            baseLayers.append(BaseToken(token: token, layer: layer))
         }
 
         if let translationText {
@@ -571,8 +587,8 @@ private final class LyricLineNode {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let baseColor = UIColor.label.withAlphaComponent(active ? 0.56 : 0.30)
-        for (layer, row) in zip(baseLayers, rows) {
-            layer.string = NSAttributedString(string: row.text, attributes: [
+        for base in baseLayers {
+            base.layer.string = NSAttributedString(string: base.token.text, attributes: [
                 .font: font,
                 .foregroundColor: baseColor,
             ])
@@ -586,14 +602,63 @@ private final class LyricLineNode {
         if active {
             buildHighlights()
         } else {
-            highlights.forEach { $0.layer.removeFromSuperlayer() }
-            highlights.removeAll()
+            clearHighlights()
         }
         CATransaction.commit()
     }
 
+    private func clearHighlights() {
+        highlightRows.forEach { $0.container.removeFromSuperlayer() }
+        highlightRows.removeAll()
+        highlights.forEach { $0.layer.removeFromSuperlayer() }
+        highlights.removeAll()
+    }
+
     private func buildHighlights() {
         let highlightColor = UIColor.label
+
+        if usesContinuousHighlight {
+            // 行级 LRC：整行只用一个横向渐变 mask，扫光前沿连续推进，不会在每个字/词边界重新出现暗缝。
+            let visibleTokens = tokens.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let grouped = Dictionary(grouping: visibleTokens, by: { $0.y }).sorted { $0.key < $1.key }
+            for (rowY, rowTokens) in grouped {
+                let rowContainer = CALayer()
+                rowContainer.frame = CGRect(x: 0, y: rowY, width: width, height: rowHeight)
+                rowContainer.masksToBounds = false
+
+                for token in rowTokens {
+                    let layer = CATextLayer()
+                    layer.string = NSAttributedString(string: token.text, attributes: [
+                        .font: font,
+                        .foregroundColor: highlightColor,
+                    ])
+                    layer.frame = CGRect(x: token.x, y: 0, width: token.width, height: rowHeight)
+                    layer.contentsScale = contentsScale
+                    layer.isWrapped = false
+                    layer.truncationMode = .none
+                    layer.alignmentMode = .left
+                    rowContainer.addSublayer(layer)
+                }
+
+                let mask = CAGradientLayer()
+                mask.frame = rowContainer.bounds
+                mask.colors = [
+                    UIColor.white.cgColor,
+                    UIColor.white.cgColor,
+                    UIColor.clear.cgColor,
+                ]
+                mask.locations = [0, 0, NSNumber(value: Double(continuousFeather))]
+                mask.startPoint = CGPoint(x: 0, y: 0.5)
+                mask.endPoint = CGPoint(x: 1, y: 0.5)
+                rowContainer.mask = mask
+
+                container.addSublayer(rowContainer)
+                highlightRows.append(HighlightRow(container: rowContainer, mask: mask, tokens: rowTokens))
+            }
+            return
+        }
+
+        // 逐字/逐词歌词：每个 token 独立扫光，保留真实逐字时间。
         for token in tokens where !token.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let layer = CATextLayer()
             layer.string = NSAttributedString(string: token.text, attributes: [
@@ -603,6 +668,7 @@ private final class LyricLineNode {
             layer.frame = CGRect(x: token.x, y: token.y, width: token.width, height: rowHeight)
             layer.contentsScale = contentsScale
             layer.isWrapped = false
+            layer.truncationMode = .none
             layer.alignmentMode = .left
 
             let mask = CAGradientLayer()
@@ -623,33 +689,83 @@ private final class LyricLineNode {
     }
 
     func update(time: Double) {
-        guard isActive, !highlights.isEmpty else { return }
+        guard isActive else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for highlight in highlights {
-            let start = highlight.token.word.start
-            let end = highlight.token.word.end
-            let duration = max(0.01, end - start)
-            let progress = min(max((time - start) / duration, 0), 1)
-            let p = NSNumber(value: Double(progress))
-            if progress <= 0 {
-                highlight.mask.locations = [0, 0, NSNumber(value: Double(feather))]
-            } else if progress >= 1 {
-                highlight.mask.locations = [0, 1, 1]
-            } else {
-                let featherEnd = min(1, progress + Double(feather))
-                highlight.mask.locations = [0, p, NSNumber(value: featherEnd)]
-            }
 
-            // 长音节：扫光中段轻微放大 + 轮廓外光，结束后自动回落。
-            let isLongNote = duration >= 1.2
-            let envelope = isLongNote ? sin(Double.pi * progress) : 0
-            let scale = 1 + 0.045 * CGFloat(envelope)
-            highlight.layer.transform = CATransform3DMakeScale(scale, scale, 1)
-            highlight.layer.shadowColor = UIColor.label.cgColor
-            highlight.layer.shadowOffset = .zero
-            highlight.layer.shadowOpacity = Float(0.65 * envelope)
-            highlight.layer.shadowRadius = CGFloat(4 + 7 * envelope)
+        if usesContinuousHighlight {
+            for row in highlightRows {
+                var front: CGFloat = 0
+                var activeToken: Token?
+                var activeProgress: Double = 0
+                for token in row.tokens {
+                    if time <= token.word.start {
+                        front = token.x
+                        activeToken = token
+                        activeProgress = 0
+                        break
+                    } else if time < token.word.end {
+                        let duration = max(0.01, token.word.end - token.word.start)
+                        let progress = min(max((time - token.word.start) / duration, 0), 1)
+                        front = token.x + token.width * CGFloat(progress)
+                        activeToken = token
+                        activeProgress = progress
+                        break
+                    } else {
+                        front = token.x + token.width
+                    }
+                }
+                if let last = row.tokens.last, time >= last.word.end {
+                    front = width
+                    activeToken = nil
+                }
+
+                let p = min(max(front / max(1, width), 0), 1)
+                if p <= 0 {
+                    row.mask.locations = [0, 0, NSNumber(value: Double(continuousFeather))]
+                } else if p >= 1 {
+                    row.mask.locations = [0, 1, 1]
+                } else {
+                    row.mask.locations = [
+                        0,
+                        NSNumber(value: Double(p)),
+                        NSNumber(value: Double(min(1, p + continuousFeather))),
+                    ]
+                }
+
+                // 长音轻微放大，保持和逐字模式一致的呼吸感。
+                let duration = activeToken.map { $0.word.end - $0.word.start } ?? 0
+                let isLongNote = duration >= 1.2
+                let envelope = isLongNote ? sin(Double.pi * activeProgress) : 0
+                let scale = 1 + 0.025 * CGFloat(envelope)
+                row.container.transform = CATransform3DMakeScale(scale, scale, 1)
+            }
+        } else {
+            for highlight in highlights {
+                let start = highlight.token.word.start
+                let end = highlight.token.word.end
+                let duration = max(0.01, end - start)
+                let progress = min(max((time - start) / duration, 0), 1)
+                let p = NSNumber(value: Double(progress))
+                if progress <= 0 {
+                    highlight.mask.locations = [0, 0, NSNumber(value: Double(feather))]
+                } else if progress >= 1 {
+                    highlight.mask.locations = [0, 1, 1]
+                } else {
+                    let featherEnd = min(1, progress + Double(feather))
+                    highlight.mask.locations = [0, p, NSNumber(value: featherEnd)]
+                }
+
+                // 长音节：扫光中段轻微放大 + 轮廓外光，结束后自动回落。
+                let isLongNote = duration >= 1.2
+                let envelope = isLongNote ? sin(Double.pi * progress) : 0
+                let scale = 1 + 0.045 * CGFloat(envelope)
+                highlight.layer.transform = CATransform3DMakeScale(scale, scale, 1)
+                highlight.layer.shadowColor = UIColor.label.cgColor
+                highlight.layer.shadowOffset = .zero
+                highlight.layer.shadowOpacity = Float(0.65 * envelope)
+                highlight.layer.shadowRadius = CGFloat(4 + 7 * envelope)
+            }
         }
         CATransaction.commit()
     }

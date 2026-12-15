@@ -382,9 +382,9 @@ struct PlayerView: View {
             )
             LinearGradient(
                 stops: [
-                    .init(color: scrim.opacity(colorScheme == .dark ? 0.28 : 0.42), location: 0),
-                    .init(color: scrim.opacity(colorScheme == .dark ? 0.18 : 0.30), location: 0.45),
-                    .init(color: scrim.opacity(colorScheme == .dark ? 0.55 : 0.62), location: 1),
+                    .init(color: scrim.opacity(colorScheme == .dark ? 0.22 : 0.30), location: 0),
+                    .init(color: scrim.opacity(colorScheme == .dark ? 0.14 : 0.20), location: 0.45),
+                    .init(color: scrim.opacity(colorScheme == .dark ? 0.50 : 0.55), location: 1),
                 ],
                 startPoint: .top,
                 endPoint: .bottom

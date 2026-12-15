@@ -23,13 +23,13 @@
 
 - **歌词 P0/P1/P2 已实现主要能力**：旧 Metal 歌词引擎（`SONORA/Stage/Metal/`，14 个文件）已删除（commit `3b114dc`），不要恢复；当前使用 `SONORA/Lyrics/` 下的 Core Animation 逐字歌词 + 静态快照转场。
   - 已支持 LRC / 增强 LRC / YRC / 基础 TTML 解析；LX 音源 `lyric` action 与酷我/酷狗/网易云兜底已恢复。
-  - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。
+  - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。LRC 行级歌词改为整行连续扫光（不再在每个字/词边界出现暗缝），基础文本与高亮按同一 token 坐标建层；普通句子唱到下一句开始，只有明显长间奏才提前收句。
   - 转场优化：播放页本身为全屏页面（背景覆盖状态栏和底部 Tab 栏，内容通过 `topSafeAreaInset` 避开状态栏）；外层 shell 以 mini player 胶囊矩形为起点/终点，在 mini player 与全屏之间缩放/裁剪展开与收起；播放页内容在 shell 内轻微缩放 + 淡入淡出，待播清单与播放页同层级整体移动；收起时 shell 底部的 mini player 快照淡入，同时通过 `hidesMiniPlayer` 隐藏真实 mini player，动画结束后隐藏 shell 并同一帧恢复真实 mini player；播放页内容与快照的淡出/淡入时间错开，避免末尾重影（参考 GlowMusic 的 snapshot handoff，不再做 mini player 抖动/回弹，也不会两层重叠）。歌词始终使用同一 CALayer 视图（不切快照），动画前先同步当前行；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
-  - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 径向光斑；无封面时用渐变兜底）。
+  - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 3 个径向光斑 + 中心低频脉冲；无封面时用渐变兜底）；能量归一化使用 sqrt 保留动态范围，并降低浅色 scrim 让律动可见。
   - 仍待打磨：非当前行真实高斯模糊、音频输出延迟补偿、歌词翻译开关。
   - 旧 Metal 实现仍可从 git 取回参考：`git checkout 8138b19 -- SONORA/Stage/Metal SONORA/Player/LyricsController.swift`
 - 播放页中间区域显示大封面或歌词；底栏从左到右为歌词 / AirPlay / 待播清单。
-- 本地 `main` 领先 `origin/main` **10 个提交**（截至 `e810343`）；用户此前说「暂时不用 push」，**未经允许不要 push**。
+- 本地 `main` 领先 `origin/main`（未 push）；用户此前说「暂时不用 push」，**未经允许不要 push**。
 - GitHub Release `v1.0.9` 已发布（release id `482312704`，附件 `SONORA-1.0.9-unsigned.ipa`），但该 IPA 打包于若干后续修复之前（QQ 搜索修复、排行榜修复、队列持久化、歌手热歌等未进 IPA）。
 - 模拟器当前偏好：`lx.searchSource = kw`（可通过 launch argument 覆盖，见 §5）。
 

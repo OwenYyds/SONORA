@@ -73,13 +73,23 @@ enum LyricsParser {
             // 没有显式 end 的 LRC/增强 LRC 用文本长度估算句尾，给间奏留出真实空隙。
             let estimatedDuration = max(1.8, min(8.0, Double(textForDuration.count) * 0.32 + 0.8))
             let estimatedEnd = raw.start + estimatedDuration
-            let fallbackEnd = max(estimatedEnd, duration ?? estimatedEnd)
-            var lineEnd = raw.end ?? nextStart.map { min($0, estimatedEnd) } ?? fallbackEnd
+            var lineEnd: Double
+            if let explicitEnd = raw.end {
+                lineEnd = explicitEnd
+            } else if let nextStart, nextStart > raw.start {
+                // 普通句子默认唱到下一句开始，保证整行扫光连续；
+                // 只有明显长间奏才提前收句，把空隙留给间奏三点。
+                let gap = nextStart - raw.start
+                lineEnd = gap > estimatedDuration + 2.0 ? estimatedEnd : nextStart
+            } else {
+                // 最后一句不要无限拉到歌曲结束。
+                lineEnd = min(duration ?? estimatedEnd, estimatedEnd)
+            }
             if let nextStart, nextStart > raw.start {
                 lineEnd = min(lineEnd, nextStart)
             }
             if lineEnd <= raw.start {
-                lineEnd = max(raw.start + 0.5, nextStart ?? fallbackEnd)
+                lineEnd = max(raw.start + 0.5, nextStart ?? estimatedEnd)
             }
 
             var words = raw.words.filter { !$0.text.isEmpty }
@@ -94,7 +104,8 @@ enum LyricsParser {
                     words[i] = LyricWord(
                         text: word.text,
                         start: min(max(word.start, raw.start), max(raw.start, lineEnd)),
-                        end: min(max(end, word.start + 0.02), max(raw.start, lineEnd))
+                        end: min(max(end, word.start + 0.02), max(raw.start, lineEnd)),
+                        isEstimated: word.isEstimated
                     )
                 }
             }
@@ -445,7 +456,7 @@ enum LyricsParser {
             let wordEnd = index == tokens.count - 1
                 ? end
                 : cursor + duration * Double(weights[index]) / Double(total)
-            words.append(LyricWord(text: token, start: cursor, end: max(cursor + 0.02, wordEnd)))
+            words.append(LyricWord(text: token, start: cursor, end: max(cursor + 0.02, wordEnd), isEstimated: true))
             cursor = wordEnd
         }
         return words
