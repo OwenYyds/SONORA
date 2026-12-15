@@ -45,13 +45,19 @@ final class AudioEnergyAnalyzer: @unchecked Sendable {
     }
 
     func makeTap() -> MTAudioProcessingTap? {
+        // tap 的生命周期由 AVPlayerItem 持有；让 tap 自己也强引用 analyzer，
+        // 避免快速切歌/释放 item 时音频线程仍在使用已释放的 analyzer。
+        let clientInfo = Unmanaged.passRetained(self).toOpaque()
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passUnretained(self).toOpaque(),
+            clientInfo: clientInfo,
             init: { _, clientInfo, tapStorageOut in
                 tapStorageOut.pointee = clientInfo
             },
-            finalize: { _ in },
+            finalize: { tap in
+                let storage = MTAudioProcessingTapGetStorage(tap)
+                Unmanaged<AudioEnergyAnalyzer>.fromOpaque(storage).release()
+            },
             prepare: { tap, _, processingFormat in
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let analyzer = Unmanaged<AudioEnergyAnalyzer>.fromOpaque(storage).takeUnretainedValue()
@@ -85,7 +91,11 @@ final class AudioEnergyAnalyzer: @unchecked Sendable {
             kMTAudioProcessingTapCreationFlag_PostEffects,
             &tap
         )
-        return status == noErr ? tap : nil
+        guard status == noErr, let tap else {
+            Unmanaged<AudioEnergyAnalyzer>.fromOpaque(clientInfo).release()
+            return nil
+        }
+        return tap
     }
 
     private func prepare(format: AudioStreamBasicDescription) {
