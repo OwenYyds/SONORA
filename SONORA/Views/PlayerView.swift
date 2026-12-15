@@ -107,6 +107,9 @@ struct PlayerPressStyle: ButtonStyle {
 }
 
 struct PlayerView: View {
+    /// 歌词显示总开关：暂时关闭（Metal 歌词舞台导致播放页弹出卡顿，先移除歌词显示）
+    static let lyricsDisplayEnabled = false
+
     var namespace: Namespace.ID? = nil
     @Binding var isPresented: Bool
     @EnvironmentObject private var player: PlayerEngine
@@ -123,7 +126,7 @@ struct PlayerView: View {
     /// 歌词层是否真正显示：播放列表打开时让位
     /// 当前处于歌词模式（与待播清单开关无关）：决定深色外观与背景压暗
     private var lyricsMode: Bool {
-        (isPresented || isClosing) && showLyrics && revealLyrics
+        Self.lyricsDisplayEnabled && (isPresented || isClosing) && showLyrics && revealLyrics
     }
 
     private var lyricsLayerVisible: Bool {
@@ -156,7 +159,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             // 歌词层铺满整屏，位于控件下方；播放页打开期间常驻挂载，仅切换可见性（避免重建 Metal 舞台）
-            if displayTrack != nil {
+            if Self.lyricsDisplayEnabled, displayTrack != nil {
                 MetalLyricsView(
                     controller: lyricController,
                     lyrics: lyrics,
@@ -275,7 +278,7 @@ struct PlayerView: View {
         }
         .task(id: displayTrack?.id) {
             // 预热 Metal 歌词舞台（MTKView + 渲染管线），打开播放页时不再现创建
-            guard displayTrack != nil else { return }
+            guard Self.lyricsDisplayEnabled, displayTrack != nil else { return }
             try? await Task.sleep(nanoseconds: 250_000_000)
             _ = lyricController.makeOrReuseMTKView()
         }
@@ -300,6 +303,7 @@ struct PlayerView: View {
             backgroundImage = await CoverService.shared.image(for: track)
             guard displayTrack?.id == track.id else { return }
             blurredBackground = await Self.makeBlurredBackground(from: backgroundImage)
+            guard Self.lyricsDisplayEnabled else { return }
             await lyrics.load(track: track, source: sources)
             guard displayTrack?.id == track.id else { return }
             // 默认：有歌词显示歌词，没有歌词显示封面
@@ -658,7 +662,7 @@ struct PlayerView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            bottomButton(systemImage: "text.quote", enabled: hasLyrics, highlighted: showLyrics && !showQueue) {
+            bottomButton(systemImage: "text.quote", enabled: Self.lyricsDisplayEnabled && hasLyrics, highlighted: showLyrics && !showQueue) {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     if showQueue {
                         showQueue = false
