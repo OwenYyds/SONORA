@@ -109,12 +109,14 @@ final class PlayerEngine: NSObject, ObservableObject {
 
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
+                // 旧 item 的状态回调可能晚于切歌到达，不能覆盖当前歌曲的加载/时长状态。
+                guard let self, self.player?.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
-                    self?.isLoading = false
+                    self.isLoading = false
                     let seconds = CMTimeGetSeconds(item.duration)
                     DebugLog.write("[PLAY] ready duration=\(seconds)")
-                    if let self, seconds.isFinite, seconds > 0 {
+                    if seconds.isFinite, seconds > 0 {
                         // 音源返回广告 / 试听片段：实际时长远小于歌曲应有长度
                         if let track = self.current, Self.isSuspiciouslyShort(actual: seconds, expected: track.duration) {
                             DebugLog.write("[PLAY] suspicious short audio \(seconds)s for \(track.name) (expected \(track.duration)s)")
@@ -124,12 +126,12 @@ final class PlayerEngine: NSObject, ObservableObject {
                         }
                         self.duration = seconds
                     }
-                    await self?.attachAudioTapIfNeeded(to: item)
-                    self?.updateNowPlaying()
+                    await self.attachAudioTapIfNeeded(to: item)
+                    self.updateNowPlaying()
                 case .failed:
-                    self?.isLoading = false
-                    self?.isPlaying = false
-                    self?.errorMessage = item.error?.localizedDescription ?? "音频加载失败"
+                    self.isLoading = false
+                    self.isPlaying = false
+                    self.errorMessage = item.error?.localizedDescription ?? "音频加载失败"
                     DebugLog.write("[PLAY] failed \(String(describing: item.error))")
                 default:
                     break
@@ -142,7 +144,8 @@ final class PlayerEngine: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] time in
             Task { @MainActor in
-                guard let self else { return }
+                // 切歌后旧 player 的周期回调可能还在队列里，直接丢弃。
+                guard let self, self.player?.currentItem === item else { return }
                 let seconds = CMTimeGetSeconds(time)
                 if self.duration > 0, seconds.isFinite {
                     self.progressModel.fraction = min(max(seconds / self.duration, 0), 1)
