@@ -59,6 +59,7 @@ final class KaraokeLyricsUIView: UIView {
     private weak var player: PlayerEngine?
 
     private var displayLink: CADisplayLink?
+    private var displayLinkTarget: WeakDisplayLinkTarget?
     private var isActive = false
     private var activeIndex = -1
     private var lastTime: Double = -1
@@ -281,15 +282,20 @@ final class KaraokeLyricsUIView: UIView {
 
     private func startDisplayLink() {
         guard displayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick))
+        let target = WeakDisplayLinkTarget(target: self) { [weak self] _ in
+            self?.tick()
+        }
+        let link = CADisplayLink(target: target, selector: #selector(WeakDisplayLinkTarget.tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         displayLink = link
+        displayLinkTarget = target
     }
 
     private func stopDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
+        displayLinkTarget = nil
     }
 
     @objc private func tick() {

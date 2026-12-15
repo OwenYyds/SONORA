@@ -2,6 +2,25 @@ import SwiftUI
 import UIKit
 import QuartzCore
 
+/// CADisplayLink 会强引用 target；用弱代理打断 link → view 的引用环。
+final class WeakDisplayLinkTarget: NSObject {
+    private weak var target: AnyObject?
+    private let handler: (CADisplayLink) -> Void
+
+    init(target: AnyObject, handler: @escaping (CADisplayLink) -> Void) {
+        self.target = target
+        self.handler = handler
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard target != nil else {
+            link.invalidate()
+            return
+        }
+        handler(link)
+    }
+}
+
 /// 轻量音乐律动背景：预模糊封面 + 3 个径向渐变光斑。
 /// 用 CADisplayLink 在 30fps 直接更新 CALayer，不触发 SwiftUI 重绘，也不使用 Metal。
 struct ReactiveBackgroundView: UIViewRepresentable {
@@ -30,6 +49,7 @@ final class ReactiveBackgroundUIView: UIView {
     private let blobLayers: [CAGradientLayer] = (0..<3).map { _ in CAGradientLayer() }
     private let pulseLayer = CAGradientLayer()
     private var displayLink: CADisplayLink?
+    private var displayLinkTarget: WeakDisplayLinkTarget?
     private var energyProvider: (() -> AudioEnergyAnalyzer.Energy)?
     private var isActive = false
     private var currentImage: UIImage?
@@ -99,6 +119,7 @@ final class ReactiveBackgroundUIView: UIView {
     func stopRendering() {
         displayLink?.invalidate()
         displayLink = nil
+        displayLinkTarget = nil
     }
 
     func update(image: UIImage?, isActive: Bool, energyProvider: @escaping () -> AudioEnergyAnalyzer.Energy) {
@@ -148,10 +169,14 @@ final class ReactiveBackgroundUIView: UIView {
 
     private func startDisplayLink() {
         guard displayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        let target = WeakDisplayLinkTarget(target: self) { [weak self] link in
+            self?.tick(link)
+        }
+        let link = CADisplayLink(target: target, selector: #selector(WeakDisplayLinkTarget.tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         link.add(to: .main, forMode: .common)
         displayLink = link
+        displayLinkTarget = target
     }
 
     @objc private func tick(_ link: CADisplayLink) {
