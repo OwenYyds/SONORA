@@ -264,6 +264,7 @@ struct PlayerOverlayHost: View {
             let hiddenOffset: CGFloat = hasFrame ? frame.minY : 110
 
             PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
+                .ignoresSafeArea(edges: .bottom)
                 .offset(y: presentation.isPresented ? 0 : hiddenOffset)
                 .animation(.easeOut(duration: 0.30), value: presentation.isPresented)
                 .opacity(overlayVisible ? 1 : 0)

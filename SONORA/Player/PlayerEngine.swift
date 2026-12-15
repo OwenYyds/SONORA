@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import MediaToolbox
 import Combine
 import UIKit
 
@@ -37,6 +38,12 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var artworkImage: UIImage?
+    private var audioAnalyzer: AudioEnergyAnalyzer?
+
+    /// 供背景律动视图直接读取，不经过 @Published，避免高频刷新 SwiftUI。
+    var audioEnergy: AudioEnergyAnalyzer.Energy {
+        audioAnalyzer?.energy ?? .zero
+    }
 
     override init() {
         super.init()
@@ -117,6 +124,7 @@ final class PlayerEngine: NSObject, ObservableObject {
                         }
                         self.duration = seconds
                     }
+                    self?.attachAudioTapIfNeeded(to: item)
                     self?.updateNowPlaying()
                 case .failed:
                     self?.isLoading = false
@@ -238,13 +246,19 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     func seek(to fraction: Double) {
+        guard duration > 0 else { return }
+        seek(toSeconds: duration * min(max(fraction, 0), 1))
+    }
+
+    /// 跳到指定秒数（歌词点击跳转使用）。
+    func seek(toSeconds seconds: Double) {
         guard let player, duration > 0 else { return }
-        let clamped = min(max(fraction, 0), 1)
-        let time = CMTime(seconds: duration * clamped, preferredTimescale: 600)
+        let clamped = min(max(seconds, 0), duration)
+        let time = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: time)
-        progressModel.fraction = clamped
-        if clamped < 1 { hasFinished = false }
-        updateNowPlaying(elapsed: duration * clamped)
+        progressModel.fraction = clamped / duration
+        if clamped < duration - 0.5 { hasFinished = false }
+        updateNowPlaying(elapsed: clamped)
     }
 
     func stop() {
@@ -262,6 +276,23 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     func dismissError() { errorMessage = nil }
 
+    private func attachAudioTapIfNeeded(to item: AVPlayerItem) {
+        guard item.audioMix == nil else { return }
+        guard let track = item.asset.tracks(withMediaType: .audio).first else { return }
+        let analyzer = AudioEnergyAnalyzer()
+        guard let tap = analyzer.makeTap() else {
+            DebugLog.write("[AUDIO] tap create failed")
+            return
+        }
+        let input = AVMutableAudioMixInputParameters(track: track)
+        input.audioTapProcessor = tap
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [input]
+        item.audioMix = mix
+        audioAnalyzer = analyzer
+        DebugLog.write("[AUDIO] tap attached")
+    }
+
     private func teardownPlayer() {
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
@@ -274,6 +305,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         endObserver = nil
         player?.pause()
         player = nil
+        audioAnalyzer = nil
         hasFinished = false
     }
 

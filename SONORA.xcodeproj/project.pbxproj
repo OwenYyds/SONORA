@@ -25,6 +25,13 @@
 		AA0000000000000000000216 /* BottomChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000118 /* BottomChrome.swift */; };
 		AA0000000000000000000217 /* NativeChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000119 /* NativeChrome.swift */; };
 		AA0000000000000000000218 /* KeyboardDismiss.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011A /* KeyboardDismiss.swift */; };
+		AA0000000000000000000219 /* LyricsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011B /* LyricsModels.swift */; };
+		AA000000000000000000021A /* LyricsParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011C /* LyricsParser.swift */; };
+		AA000000000000000000021B /* LyricsProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011D /* LyricsProvider.swift */; };
+		AA000000000000000000021C /* LyricsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011E /* LyricsController.swift */; };
+		AA000000000000000000021D /* KaraokeLyricsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011F /* KaraokeLyricsView.swift */; };
+		AA000000000000000000021E /* AudioEnergyAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000120 /* AudioEnergyAnalyzer.swift */; };
+		AA000000000000000000021F /* ReactiveBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000121 /* ReactiveBackgroundView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -48,6 +55,13 @@
 		AA0000000000000000000118 /* BottomChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BottomChrome.swift; sourceTree = "<group>"; };
 		AA0000000000000000000119 /* NativeChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChrome.swift; sourceTree = "<group>"; };
 		AA000000000000000000011A /* KeyboardDismiss.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardDismiss.swift; sourceTree = "<group>"; };
+		AA000000000000000000011B /* LyricsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsModels.swift; sourceTree = "<group>"; };
+		AA000000000000000000011C /* LyricsParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsParser.swift; sourceTree = "<group>"; };
+		AA000000000000000000011D /* LyricsProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsProvider.swift; sourceTree = "<group>"; };
+		AA000000000000000000011E /* LyricsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsController.swift; sourceTree = "<group>"; };
+		AA000000000000000000011F /* KaraokeLyricsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KaraokeLyricsView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000120 /* AudioEnergyAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEnergyAnalyzer.swift; sourceTree = "<group>"; };
+		AA0000000000000000000121 /* ReactiveBackgroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReactiveBackgroundView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -69,6 +83,7 @@
 				AA0000000000000000000012 /* Search */,
 				AA0000000000000000000013 /* Source */,
 				AA0000000000000000000014 /* Player */,
+				AA0000000000000000000017 /* Lyrics */,
 				AA0000000000000000000015 /* Views */,
 				AA0000000000000000000016 /* Resources */,
 				AA0000000000000000000113 /* Assets.xcassets */,
@@ -126,6 +141,19 @@
 			path = Player;
 			sourceTree = "<group>";
 		};
+		AA0000000000000000000017 /* Lyrics */ = {
+			isa = PBXGroup;
+			children = (
+				AA000000000000000000011B /* LyricsModels.swift */,
+				AA000000000000000000011C /* LyricsParser.swift */,
+				AA000000000000000000011D /* LyricsProvider.swift */,
+				AA000000000000000000011E /* LyricsController.swift */,
+				AA000000000000000000011F /* KaraokeLyricsView.swift */,
+				AA0000000000000000000120 /* AudioEnergyAnalyzer.swift */,
+			);
+			path = Lyrics;
+			sourceTree = "<group>";
+		};
 		AA0000000000000000000015 /* Views */ = {
 			isa = PBXGroup;
 			children = (
@@ -139,6 +167,7 @@
 				AA0000000000000000000118 /* BottomChrome.swift */,
 				AA0000000000000000000119 /* NativeChrome.swift */,
 				AA000000000000000000011A /* KeyboardDismiss.swift */,
+				AA0000000000000000000121 /* ReactiveBackgroundView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -238,6 +267,13 @@
 				AA0000000000000000000216 /* BottomChrome.swift in Sources */,
 				AA0000000000000000000217 /* NativeChrome.swift in Sources */,
 				AA0000000000000000000218 /* KeyboardDismiss.swift in Sources */,
+				AA0000000000000000000219 /* LyricsModels.swift in Sources */,
+				AA000000000000000000021A /* LyricsParser.swift in Sources */,
+				AA000000000000000000021B /* LyricsProvider.swift in Sources */,
+				AA000000000000000000021C /* LyricsController.swift in Sources */,
+				AA000000000000000000021D /* KaraokeLyricsView.swift in Sources */,
+				AA000000000000000000021E /* AudioEnergyAnalyzer.swift in Sources */,
+				AA000000000000000000021F /* ReactiveBackgroundView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

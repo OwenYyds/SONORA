@@ -1,0 +1,537 @@
+import Foundation
+
+/// 歌词解析器：统一输出行级 / 逐字时间轴。
+/// 支持标准 LRC、增强 LRC（`[mm:ss.xxx]<mm:ss.xxx>词`）、YRC 和基础 TTML。
+enum LyricsParser {
+    private struct RawLine {
+        var start: Double
+        var end: Double?
+        var text: String
+        var words: [LyricWord]
+        var translation: String?
+    }
+
+    private struct TimedText {
+        let time: Double
+        let text: String
+    }
+
+    static func parse(
+        lyric: String,
+        translation: String? = nil,
+        wordLyric: String? = nil,
+        duration: Double? = nil
+    ) -> LyricsDocument? {
+        let lyric = lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wordLyric = (wordLyric ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let translation = (translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var rawLines: [RawLine] = []
+        var source = "lrc"
+
+        if !wordLyric.isEmpty {
+            if isYRC(wordLyric) {
+                rawLines = parseYRC(wordLyric)
+                source = "yrc"
+            } else if wordLyric.contains("<") {
+                rawLines = parseEnhancedLRC(wordLyric)
+                source = "word-lrc"
+            }
+        }
+
+        if rawLines.isEmpty, !lyric.isEmpty {
+            if lyric.contains("<tt") || lyric.contains("<p") && lyric.contains("begin=") {
+                rawLines = parseTTML(lyric)
+                source = "ttml"
+            } else if lyric.contains("<") {
+                rawLines = parseEnhancedLRC(lyric)
+                source = "word-lrc"
+            } else {
+                rawLines = parseLRC(lyric)
+                source = "lrc"
+            }
+        }
+
+        if rawLines.isEmpty, !wordLyric.isEmpty {
+            rawLines = wordLyric.contains("<") ? parseEnhancedLRC(wordLyric) : parseLRC(wordLyric)
+            source = "word-lrc"
+        }
+
+        guard !rawLines.isEmpty else { return nil }
+
+        rawLines.sort { $0.start < $1.start }
+        rawLines = rawLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        let translations = parseTimedText(translation)
+        var lines: [LyricLine] = []
+        lines.reserveCapacity(rawLines.count)
+
+        for index in rawLines.indices {
+            let raw = rawLines[index]
+            let nextStart = index + 1 < rawLines.count ? rawLines[index + 1].start : nil
+            let textForDuration = raw.text.isEmpty ? raw.words.map(\.text).joined() : raw.text
+            // 没有显式 end 的 LRC/增强 LRC 用文本长度估算句尾，给间奏留出真实空隙。
+            let estimatedDuration = max(1.8, min(8.0, Double(textForDuration.count) * 0.32 + 0.8))
+            let estimatedEnd = raw.start + estimatedDuration
+            let fallbackEnd = max(estimatedEnd, duration ?? estimatedEnd)
+            var lineEnd = raw.end ?? nextStart.map { min($0, estimatedEnd) } ?? fallbackEnd
+            if let nextStart, nextStart > raw.start {
+                lineEnd = min(lineEnd, nextStart)
+            }
+            if lineEnd <= raw.start {
+                lineEnd = max(raw.start + 0.5, nextStart ?? fallbackEnd)
+            }
+
+            var words = raw.words.filter { !$0.text.isEmpty }
+            if words.isEmpty {
+                words = estimateWords(text: raw.text, start: raw.start, end: lineEnd)
+            } else {
+                // 补全词尾时间：优先使用下一个词的开始时间。
+                for i in words.indices {
+                    let word = words[i]
+                    let nextWordStart = i + 1 < words.count ? words[i + 1].start : lineEnd
+                    let end = word.end > word.start + 0.001 ? word.end : nextWordStart
+                    words[i] = LyricWord(
+                        text: word.text,
+                        start: min(max(word.start, raw.start), max(raw.start, lineEnd)),
+                        end: min(max(end, word.start + 0.02), max(raw.start, lineEnd))
+                    )
+                }
+            }
+
+            let text = raw.text.isEmpty ? words.map(\.text).joined() : raw.text
+            let translationText = raw.translation ?? nearestTranslation(for: raw.start, in: translations)
+            lines.append(
+                LyricLine(
+                    id: index,
+                    start: raw.start,
+                    end: lineEnd,
+                    text: text,
+                    words: words,
+                    translation: translationText
+                )
+            )
+        }
+
+        guard !lines.isEmpty else { return nil }
+        return LyricsDocument(lines: lines, source: source)
+    }
+
+    // MARK: - LRC
+
+    private static func parseLRC(_ text: String) -> [RawLine] {
+        let normalized = normalizeNewlines(text)
+        var result: [RawLine] = []
+
+        for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            var rest = line[...]
+            var times: [Double] = []
+
+            while rest.first == "[" {
+                guard let close = rest.firstIndex(of: "]") else { break }
+                let tag = String(rest[rest.index(after: rest.startIndex)..<close])
+                guard let time = parseTimeTag(tag) else {
+                    times.removeAll()
+                    break
+                }
+                times.append(time)
+                rest = rest[rest.index(after: close)...]
+            }
+
+            guard !times.isEmpty else { continue }
+            let content = stripTags(String(rest)).trimmingCharacters(in: .whitespaces)
+            guard !content.isEmpty else { continue }
+            for time in times {
+                result.append(RawLine(start: time, end: nil, text: content, words: [], translation: nil))
+            }
+        }
+        return result
+    }
+
+    // MARK: - Enhanced LRC / word LRC
+
+    private static func parseEnhancedLRC(_ text: String) -> [RawLine] {
+        let normalized = normalizeNewlines(text)
+        var result: [RawLine] = []
+
+        for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+
+            var rest = line[...]
+            var lineTimes: [Double] = []
+            while rest.first == "[" {
+                guard let close = rest.firstIndex(of: "]") else { break }
+                let tag = String(rest[rest.index(after: rest.startIndex)..<close])
+                guard let time = parseTimeTag(tag) else { break }
+                lineTimes.append(time)
+                rest = rest[rest.index(after: close)...]
+            }
+            guard let lineStart = lineTimes.first else { continue }
+
+            let body = String(rest)
+            let words = parseWordTags(body, lineStart: lineStart)
+            let content = words.isEmpty ? stripTags(body).trimmingCharacters(in: .whitespaces) : words.map(\.text).joined()
+            guard !content.isEmpty else { continue }
+
+            for time in lineTimes {
+                var lineWords = words
+                if !lineWords.isEmpty, time != lineStart {
+                    // 一行多个时间标签时，把逐字时间整体平移到该行起点。
+                    let delta = time - lineStart
+                    lineWords = lineWords.map { LyricWord(text: $0.text, start: $0.start + delta, end: $0.end + delta) }
+                }
+                result.append(RawLine(start: time, end: nil, text: content, words: lineWords, translation: nil))
+            }
+        }
+        return result
+    }
+
+    private static func parseWordTags(_ body: String, lineStart: Double) -> [LyricWord] {
+        guard let regex = try? NSRegularExpression(pattern: "<([^>]+)>([^<]*)") else { return [] }
+        let ns = body as NSString
+        let matches = regex.matches(in: body, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [] }
+
+        var words: [LyricWord] = []
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                let prefix = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                if !prefix.isEmpty, words.isEmpty {
+                    words.append(LyricWord(text: prefix, start: lineStart, end: lineStart))
+                }
+            }
+            let tag = ns.substring(with: match.range(at: 1))
+            let text = ns.substring(with: match.range(at: 2))
+            cursor = match.range.location + match.range.length
+            guard let time = parseTimeTag(tag) else { continue }
+            if !text.isEmpty {
+                words.append(LyricWord(text: text, start: time, end: time))
+            }
+        }
+        return words
+    }
+
+    // MARK: - YRC
+
+    private static func isYRC(_ text: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: #"(?m)^\s*\[\d+,\d+\]"#) else { return false }
+        let ns = text as NSString
+        return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
+    private static func parseYRC(_ text: String) -> [RawLine] {
+        let normalized = normalizeNewlines(text)
+        var result: [RawLine] = []
+
+        for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            guard let headerEnd = line.firstIndex(of: "]"), line.first == "[" else { continue }
+            let header = String(line[line.index(after: line.startIndex)..<headerEnd])
+            let parts = header.split(separator: ",").compactMap { Double($0) }
+            guard parts.count >= 2 else { continue }
+
+            let lineStart = parts[0] / 1000.0
+            let lineDuration = parts[1] / 1000.0
+            let body = String(line[line.index(after: headerEnd)...])
+            let words = parseYRCWords(body)
+            let content = words.isEmpty ? stripTags(body).trimmingCharacters(in: .whitespaces) : words.map(\.text).joined()
+            guard !content.isEmpty else { continue }
+            result.append(
+                RawLine(
+                    start: lineStart,
+                    end: lineDuration > 0 ? lineStart + lineDuration : nil,
+                    text: content,
+                    words: words,
+                    translation: nil
+                )
+            )
+        }
+        return result
+    }
+
+    private static func parseYRCWords(_ body: String) -> [LyricWord] {
+        guard let regex = try? NSRegularExpression(pattern: #"<(\d+),(\d+)(?:,[^>]*)?>([^<]*)"#) else { return [] }
+        let ns = body as NSString
+        let matches = regex.matches(in: body, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [] }
+
+        var words: [LyricWord] = []
+        for match in matches {
+            guard let start = Double(ns.substring(with: match.range(at: 1))),
+                  let duration = Double(ns.substring(with: match.range(at: 2))) else { continue }
+            let text = ns.substring(with: match.range(at: 3))
+            guard !text.isEmpty else { continue }
+            words.append(
+                LyricWord(
+                    text: text,
+                    start: start / 1000.0,
+                    end: (start + max(0, duration)) / 1000.0
+                )
+            )
+        }
+        return words
+    }
+
+    // MARK: - TTML
+
+    private static func parseTTML(_ text: String) -> [RawLine] {
+        guard let data = text.data(using: .utf8) else { return [] }
+        let delegate = TTMLParserDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.lines
+    }
+
+    private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
+        struct Span {
+            let start: Double?
+            let end: Double?
+            let role: String
+            var text: String = ""
+        }
+
+        struct Paragraph {
+            let start: Double?
+            let end: Double?
+            var directText: String = ""
+            var words: [LyricWord] = []
+            var translation: String = ""
+        }
+
+        var lines: [RawLine] = []
+        private var paragraph: Paragraph?
+        private var spanStack: [Span] = []
+
+        func parser(
+            _ parser: XMLParser,
+            didStartElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?,
+            attributes attributeDict: [String: String] = [:]
+        ) {
+            let name = elementName.lowercased()
+            if name == "p" {
+                let start = timeValue(attributeDict["begin"]) ?? timeValue(attributeDict["start"])
+                let end = timeValue(attributeDict["end"]) ?? timeValue(attributeDict["dur"]).flatMap { dur in
+                    start.map { $0 + dur }
+                }
+                paragraph = Paragraph(start: start, end: end)
+                spanStack.removeAll()
+            } else if name == "span", paragraph != nil {
+                let start = timeValue(attributeDict["begin"])
+                let end = timeValue(attributeDict["end"])
+                let role = attributeDict["ttm:role"] ?? attributeDict["role"] ?? ""
+                spanStack.append(Span(start: start, end: end, role: role))
+            } else if name == "br", paragraph != nil {
+                if spanStack.isEmpty {
+                    paragraph?.directText += " "
+                } else {
+                    spanStack[spanStack.count - 1].text += " "
+                }
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            guard paragraph != nil else { return }
+            if spanStack.isEmpty {
+                paragraph?.directText += string
+            } else {
+                spanStack[spanStack.count - 1].text += string
+            }
+        }
+
+        func parser(
+            _ parser: XMLParser,
+            didEndElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?
+        ) {
+            let name = elementName.lowercased()
+            if name == "span", !spanStack.isEmpty, paragraph != nil {
+                let span = spanStack.removeLast()
+                let content = span.text
+                if content.isEmpty { return }
+                if span.role.contains("translation") || span.role.contains("x-translation") {
+                    paragraph?.translation += content
+                } else {
+                    let start = span.start ?? paragraph?.start ?? 0
+                    let end = span.end ?? start
+                    paragraph?.words.append(LyricWord(text: content, start: start, end: end))
+                }
+            } else if name == "p", let p = paragraph {
+                let content = p.words.isEmpty
+                    ? p.directText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : p.words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !content.isEmpty else {
+                    paragraph = nil
+                    spanStack.removeAll()
+                    return
+                }
+                let start = p.start ?? p.words.first?.start ?? 0
+                let end = p.end ?? p.words.last?.end
+                let translation = p.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+                lines.append(
+                    RawLine(
+                        start: start,
+                        end: end,
+                        text: content,
+                        words: p.words,
+                        translation: translation.isEmpty ? nil : translation
+                    )
+                )
+                paragraph = nil
+                spanStack.removeAll()
+            }
+        }
+    }
+
+    // MARK: - Translation / fallback
+
+    private static func parseTimedText(_ text: String) -> [TimedText] {
+        guard !text.isEmpty else { return [] }
+        let normalized = normalizeNewlines(text)
+        var result: [TimedText] = []
+        for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            var rest = line[...]
+            var times: [Double] = []
+            while rest.first == "[" {
+                guard let close = rest.firstIndex(of: "]") else { break }
+                let tag = String(rest[rest.index(after: rest.startIndex)..<close])
+                guard let time = parseTimeTag(tag) else {
+                    times.removeAll()
+                    break
+                }
+                times.append(time)
+                rest = rest[rest.index(after: close)...]
+            }
+            let content = stripTags(String(rest)).trimmingCharacters(in: .whitespaces)
+            guard !times.isEmpty, !content.isEmpty else { continue }
+            for time in times {
+                result.append(TimedText(time: time, text: content))
+            }
+        }
+        return result
+    }
+
+    private static func nearestTranslation(for time: Double, in items: [TimedText]) -> String? {
+        var best: (distance: Double, text: String)?
+        for item in items {
+            let distance = abs(item.time - time)
+            guard distance <= 0.4 else { continue }
+            if best == nil || distance < best!.distance {
+                best = (distance, item.text)
+            }
+        }
+        return best?.text
+    }
+
+    private static func estimateWords(text: String, start: Double, end: Double) -> [LyricWord] {
+        let tokens = tokenize(text)
+        guard !tokens.isEmpty else { return [] }
+        let duration = max(0.2, end - start)
+        let weights = tokens.map { max(1, $0.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count) }
+        let total = max(1, weights.reduce(0, +))
+        var cursor = start
+        var words: [LyricWord] = []
+        for (index, token) in tokens.enumerated() {
+            let wordEnd = index == tokens.count - 1
+                ? end
+                : cursor + duration * Double(weights[index]) / Double(total)
+            words.append(LyricWord(text: token, start: cursor, end: max(cursor + 0.02, wordEnd)))
+            cursor = wordEnd
+        }
+        return words
+    }
+
+    /// 把文本切成适合扫光的 token：CJK 按字，拉丁按词，空格跟随前一个词。
+    static func tokenize(_ text: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for character in text {
+            let scalar = character.unicodeScalars.first?.value ?? 0
+            if isCJK(scalar) {
+                if !current.isEmpty {
+                    result.append(current)
+                    current = ""
+                }
+                result.append(String(character))
+            } else if character.isWhitespace {
+                if !current.isEmpty {
+                    current.append(character)
+                    result.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    private static func isCJK(_ scalar: UInt32) -> Bool {
+        (0x3400...0x4DBF).contains(scalar)
+            || (0x4E00...0x9FFF).contains(scalar)
+            || (0xF900...0xFAFF).contains(scalar)
+            || (0x3040...0x30FF).contains(scalar)
+            || (0xAC00...0xD7AF).contains(scalar)
+    }
+
+    // MARK: - Time helpers
+
+    private static func normalizeNewlines(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    private static func stripTags(_ text: String) -> String {
+        text.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
+    }
+
+    private static func parseTimeTag(_ raw: String) -> Double? {
+        let tag = raw.trimmingCharacters(in: .whitespaces)
+        guard !tag.isEmpty else { return nil }
+        // 没有冒号时按秒处理（TTML 的 `12.5` / LRC 的 `[12.5]`）。
+        if !tag.contains(":") { return Double(tag) }
+        let parts = tag.split(whereSeparator: { $0 == ":" || $0 == "." }).map(String.init)
+        let numbers = parts.compactMap(Double.init)
+        guard numbers.count == parts.count, !numbers.isEmpty else { return nil }
+
+        switch numbers.count {
+        case 1:
+            return numbers[0]
+        case 2:
+            return numbers[0] * 60 + numbers[1]
+        case 3:
+            if tag.contains(".") {
+                return numbers[0] * 60 + numbers[1] + numbers[2] / pow(10, Double(parts[2].count))
+            }
+            return numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
+        case 4:
+            return numbers[0] * 3600 + numbers[1] * 60 + numbers[2] + numbers[3] / pow(10, Double(parts[3].count))
+        default:
+            return nil
+        }
+    }
+
+    private static func timeValue(_ raw: String?) -> Double? {
+        guard var value = raw?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+        if value.hasSuffix("ms") {
+            value.removeLast(2)
+            return Double(value).map { $0 / 1000.0 }
+        }
+        if value.hasSuffix("s") {
+            value.removeLast()
+            return Double(value)
+        }
+        return parseTimeTag(value)
+    }
+}

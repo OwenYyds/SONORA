@@ -1,0 +1,656 @@
+import SwiftUI
+import UIKit
+import QuartzCore
+
+/// P0 歌词视图：UIKit + Core Animation。
+/// 只用 SwiftUI 承载一个叶子 UIView，播放时间由 CADisplayLink 直接驱动 CALayer，
+/// 不触发 SwiftUI body 重绘，也不使用 Metal / MTKView。
+struct KaraokeLyricsView: UIViewRepresentable {
+    let document: LyricsDocument
+    let player: PlayerEngine
+    var isActive: Bool
+    var isFullscreen: Bool = false
+    var isTransitioning: Bool = false
+    var isPageTransitioning: Bool = false
+    var onSetFullscreen: ((Bool) -> Void)? = nil
+    var onSeek: ((Double) -> Void)? = nil
+
+    func makeUIView(context: Context) -> KaraokeLyricsUIView {
+        let view = KaraokeLyricsUIView()
+        view.onSetFullscreen = onSetFullscreen
+        view.onSeek = onSeek
+        view.isFullscreen = isFullscreen
+        view.isTransitioning = isTransitioning
+        view.isPageTransitioning = isPageTransitioning
+        view.update(document: document, player: player, isActive: isActive)
+        return view
+    }
+
+    func updateUIView(_ uiView: KaraokeLyricsUIView, context: Context) {
+        uiView.onSetFullscreen = onSetFullscreen
+        uiView.onSeek = onSeek
+        uiView.isFullscreen = isFullscreen
+        uiView.isTransitioning = isTransitioning
+        uiView.isPageTransitioning = isPageTransitioning
+        uiView.update(document: document, player: player, isActive: isActive)
+    }
+
+    static func dismantleUIView(_ uiView: KaraokeLyricsUIView, coordinator: ()) {
+        uiView.stopRendering()
+    }
+}
+
+final class KaraokeLyricsUIView: UIView {
+    private let scrollView = UIScrollView()
+    private let contentView = UIView()
+    var onSetFullscreen: ((Bool) -> Void)?
+    var onSeek: ((Double) -> Void)?
+    var isFullscreen = false
+    var isTransitioning = false
+    var isPageTransitioning = false
+    private var wasTransitioning = false
+    private var wasPageTransitioning = false
+    private var longPressStart: CGPoint?
+    private var longPressTriggered = false
+    private let interludeDotsLayer = CALayer()
+    private let interludeDotLayers = (0..<3).map { _ in CAShapeLayer() }
+    private var lineNodes: [LyricLineNode] = []
+    private var document: LyricsDocument?
+    private weak var player: PlayerEngine?
+
+    private var displayLink: CADisplayLink?
+    private var isActive = false
+    private var activeIndex = -1
+    private var lastTime: Double = -1
+    private var lastPlaying = false
+    private var layoutWidth: CGFloat = 0
+    private var layoutHeight: CGFloat = 0
+
+    private let horizontalInset: CGFloat = 20
+    private let lineSpacing: CGFloat = 18
+    private let leadTime: Double = 0.08
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        // UIScrollView 自己会裁剪内容；外层不再重复裁剪，避免全屏转场时触发额外离屏合成。
+        clipsToBounds = false
+
+        scrollView.backgroundColor = .clear
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceVertical = true
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.isDirectionalLockEnabled = true
+        scrollView.delegate = self
+        addSubview(scrollView)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.numberOfTapsRequired = 1
+        tap.cancelsTouchesInView = false
+        scrollView.addGestureRecognizer(tap)
+
+        let holdDrag = UILongPressGestureRecognizer(target: self, action: #selector(handleHoldDrag(_:)))
+        holdDrag.minimumPressDuration = 0.16
+        holdDrag.allowableMovement = 24
+        holdDrag.cancelsTouchesInView = false
+        scrollView.addGestureRecognizer(holdDrag)
+
+        contentView.backgroundColor = .clear
+        scrollView.addSubview(contentView)
+
+        interludeDotsLayer.opacity = 0
+        interludeDotsLayer.zPosition = 20
+        for (index, dot) in interludeDotLayers.enumerated() {
+            dot.fillColor = UIColor.label.cgColor
+            dot.path = UIBezierPath(ovalIn: CGRect(x: CGFloat(index) * 14, y: 0, width: 7, height: 7)).cgPath
+            interludeDotsLayer.addSublayer(dot)
+        }
+        contentView.layer.addSublayer(interludeDotsLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    // MARK: - Public
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        let pointInContent = gesture.location(in: contentView)
+        // 轻点歌词行：跳到该行。全屏切换由按住并上下滑动负责。
+        if let node = lineNodes.first(where: { $0.container.frame.insetBy(dx: -8, dy: -4).contains(pointInContent) }) {
+            onSeek?(node.line.start)
+        }
+    }
+
+    @objc private func handleHoldDrag(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            longPressStart = gesture.location(in: self)
+            longPressTriggered = false
+            // 长按成立后暂停滚动，避免和全屏手势争夺同一个垂直拖动。
+            scrollView.isScrollEnabled = false
+        case .changed:
+            guard !longPressTriggered, let start = longPressStart else { return }
+            let point = gesture.location(in: self)
+            let dy = point.y - start.y
+            if !isFullscreen, dy > 48 {
+                longPressTriggered = true
+                onSetFullscreen?(true)
+            } else if isFullscreen, dy < -48 {
+                longPressTriggered = true
+                onSetFullscreen?(false)
+            }
+        case .ended, .cancelled, .failed:
+            longPressStart = nil
+            longPressTriggered = false
+            scrollView.isScrollEnabled = true
+        default:
+            break
+        }
+    }
+
+    /// SwiftUI 移除视图时立即停表，避免 CADisplayLink 持有 target 导致离屏视图继续运行。
+    func stopRendering() {
+        stopDisplayLink()
+    }
+
+    func update(document: LyricsDocument, player: PlayerEngine, isActive: Bool) {
+        let documentChanged = self.document != document
+        if documentChanged {
+            self.document = document
+            if layoutWidth > 0 {
+                rebuild()
+            } else {
+                setNeedsLayout()
+            }
+        }
+        if self.player !== player {
+            self.player = player
+        }
+        if wasTransitioning, !isTransitioning {
+            // 转场结束：按最终高度重新计算 inset，并回到当前行。
+            updateInsets()
+            if activeIndex >= 0 {
+                scrollToActive(animated: false)
+            }
+        }
+        wasTransitioning = isTransitioning
+        if isPageTransitioning, !wasPageTransitioning {
+            // 页面开始展开/收起前先同步一次当前行，让歌词在滑动动画开始前就处于正确样式。
+            sync(force: true)
+        }
+        wasPageTransitioning = isPageTransitioning
+        if self.isActive != isActive {
+            self.isActive = isActive
+            if isActive {
+                startDisplayLink()
+                sync(force: true)
+            } else {
+                stopDisplayLink()
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrollView.frame = bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+
+        let widthChanged = abs(bounds.width - layoutWidth) > 0.5
+        let heightChanged = abs(bounds.height - layoutHeight) > 0.5
+        layoutWidth = bounds.width
+        layoutHeight = bounds.height
+
+        // 全屏转场时 SwiftUI 会逐帧改变 UIView 高度；这里只更新 scrollView 的 frame，
+        // 避免每帧重算 contentInset / 滚动位置造成 ProMotion 掉帧。
+        if isTransitioning {
+            return
+        }
+
+        updateInsets()
+
+        if widthChanged || (document != nil && lineNodes.isEmpty) {
+            rebuild()
+        } else if heightChanged, activeIndex >= 0 {
+            scrollToActive(animated: false)
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, isActive {
+            startDisplayLink()
+            sync(force: true)
+        } else {
+            stopDisplayLink()
+        }
+    }
+
+    // MARK: - Layout
+
+    private func updateInsets() {
+        // 当前行固定在视口偏上位置，上下留出空间，避免第一行/最后一行贴边。
+        let top = bounds.height * 0.34
+        let bottom = max(24, bounds.height * 0.56)
+        scrollView.contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    }
+
+    private func rebuild() {
+        guard let document, layoutWidth > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+        lineNodes.removeAll()
+        interludeDotsLayer.opacity = 0
+        contentView.layer.addSublayer(interludeDotsLayer)
+        CATransaction.commit()
+
+        let width = max(120, layoutWidth - horizontalInset * 2)
+        let font = UIFont.systemFont(ofSize: 24, weight: .semibold)
+        let translationFont = UIFont.systemFont(ofSize: 15, weight: .regular)
+        let contentsScale = max(1, traitCollection.displayScale)
+
+        var y: CGFloat = 0
+        for line in document.lines {
+            let node = LyricLineNode(
+                line: line,
+                width: width,
+                font: font,
+                translationFont: translationFont,
+                contentsScale: contentsScale
+            )
+            node.container.frame = CGRect(x: horizontalInset, y: y, width: width, height: node.height)
+            contentView.layer.addSublayer(node.container)
+            lineNodes.append(node)
+            y += node.height + lineSpacing
+        }
+
+        contentView.frame = CGRect(x: 0, y: 0, width: layoutWidth, height: max(1, y))
+        scrollView.contentSize = contentView.bounds.size
+        activeIndex = -1
+        lastTime = -1
+        sync(force: true)
+    }
+
+    // MARK: - Playback sync
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    @objc private func tick() {
+        sync(force: false)
+    }
+
+    private func sync(force: Bool) {
+        guard let document, let player, !document.isEmpty else { return }
+        if !isActive, !force { return }
+        let playing = player.isPlaying
+        if let link = displayLink {
+            let fps = playing ? 60 : 15
+            if link.preferredFramesPerSecond != fps {
+                link.preferredFramesPerSecond = fps
+            }
+        }
+        let time = player.preciseTime + leadTime
+        if !force, !playing, lastPlaying == playing, abs(time - lastTime) < 0.0005 {
+            return
+        }
+        lastPlaying = playing
+        lastTime = time
+
+        let index = document.lineIndex(at: time)
+        if index != activeIndex {
+            if activeIndex >= 0, activeIndex < lineNodes.count {
+                lineNodes[activeIndex].setActive(false)
+            }
+            activeIndex = index
+            if activeIndex >= 0, activeIndex < lineNodes.count {
+                lineNodes[activeIndex].setActive(true)
+            }
+            scrollToActive(animated: !force)
+        }
+        if activeIndex >= 0, activeIndex < lineNodes.count {
+            lineNodes[activeIndex].update(time: time)
+        }
+        updateInterludeDots(time: time, document: document)
+    }
+
+    private func updateInterludeDots(time: Double, document: LyricsDocument) {
+        guard activeIndex >= 0,
+              activeIndex < document.lines.count,
+              activeIndex < lineNodes.count,
+              activeIndex + 1 < document.lines.count else {
+            interludeDotsLayer.opacity = 0
+            return
+        }
+        let current = document.lines[activeIndex]
+        let next = document.lines[activeIndex + 1]
+        // 只在真实间奏（句尾到下一句之间超过 2 秒）显示三点呼吸指示。
+        guard time > current.end, next.start - time > 2.0 else {
+            interludeDotsLayer.opacity = 0
+            return
+        }
+        let node = lineNodes[activeIndex]
+        interludeDotsLayer.frame = CGRect(x: horizontalInset, y: node.container.frame.maxY + 4, width: 42, height: 8)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, dot) in interludeDotLayers.enumerated() {
+            let wave = 0.5 + 0.5 * sin(time * 5.0 - Double(index) * 0.7)
+            dot.opacity = Float(0.35 + 0.65 * wave)
+        }
+        interludeDotsLayer.opacity = 1
+        CATransaction.commit()
+    }
+
+    private func scrollToActive(animated: Bool) {
+        guard activeIndex >= 0, activeIndex < lineNodes.count else { return }
+        let node = lineNodes[activeIndex]
+        let anchor = scrollView.contentInset.top
+        let target = node.container.frame.minY - anchor
+        let minOffset = -scrollView.contentInset.top
+        let maxOffset = max(minOffset, scrollView.contentSize.height - scrollView.bounds.height + scrollView.contentInset.bottom)
+        let y = min(max(target, minOffset), maxOffset)
+        let point = CGPoint(x: 0, y: y)
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.5,
+                delay: 0,
+                usingSpringWithDamping: 0.86,
+                initialSpringVelocity: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.scrollView.contentOffset = point
+            }
+        } else {
+            scrollView.setContentOffset(point, animated: false)
+        }
+    }
+}
+
+extension KaraokeLyricsUIView: UIScrollViewDelegate {}
+
+// MARK: - Line node
+
+private final class LyricLineNode {
+    struct Token {
+        let text: String
+        let word: LyricWord
+        let x: CGFloat
+        let y: CGFloat
+        let width: CGFloat
+    }
+
+    struct Row {
+        let text: String
+        let y: CGFloat
+        let height: CGFloat
+    }
+
+    struct Highlight {
+        let token: Token
+        let layer: CATextLayer
+        let mask: CAGradientLayer
+    }
+
+    let line: LyricLine
+    let container = CALayer()
+    let width: CGFloat
+    let font: UIFont
+    let translationFont: UIFont
+    let contentsScale: CGFloat
+    let height: CGFloat
+
+    private let rows: [Row]
+    private let tokens: [Token]
+    private let rowHeight: CGFloat
+    private let translationHeight: CGFloat
+    private let translationText: String?
+    private var baseLayers: [CATextLayer] = []
+    private var translationLayer: CATextLayer?
+    private var highlights: [Highlight] = []
+    private var isActive = false
+
+    private let feather: CGFloat = 0.10
+
+    init(line: LyricLine, width: CGFloat, font: UIFont, translationFont: UIFont, contentsScale: CGFloat) {
+        self.line = line
+        self.width = width
+        self.font = font
+        self.translationFont = translationFont
+        self.contentsScale = contentsScale
+        self.rowHeight = ceil(font.lineHeight) + 2
+
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let normalizedWords = Self.splitLongWords(line.words, maxWidth: width, font: font)
+
+        var rows: [Row] = []
+        var tokens: [Token] = []
+        var rowTokens: [Token] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+
+        for word in normalizedWords {
+            let text = word.text
+            let tokenWidth = max(1, ceil((text as NSString).size(withAttributes: attributes).width))
+            if x > 0, x + tokenWidth > width {
+                rows.append(Row(text: rowTokens.map(\.text).joined(), y: y, height: rowHeight))
+                rowTokens.removeAll(keepingCapacity: true)
+                x = 0
+                y += rowHeight + 2
+            }
+            let token = Token(text: text, word: word, x: x, y: y, width: tokenWidth)
+            rowTokens.append(token)
+            tokens.append(token)
+            x += tokenWidth
+        }
+        if !rowTokens.isEmpty {
+            rows.append(Row(text: rowTokens.map(\.text).joined(), y: y, height: rowHeight))
+        }
+        let rowsHeight = rows.isEmpty ? 0 : (y + rowHeight)
+
+        let translation = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let translationText = (translation?.isEmpty ?? true) ? nil : translation
+        let translationHeight: CGFloat
+        if let translationText {
+            let rect = (translationText as NSString).boundingRect(
+                with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: translationFont],
+                context: nil
+            )
+            translationHeight = ceil(rect.height) + 2
+        } else {
+            translationHeight = 0
+        }
+
+        self.rows = rows
+        self.tokens = tokens
+        self.translationText = translationText
+        self.translationHeight = translationHeight
+        self.height = rowsHeight + (translationText == nil ? 0 : 4 + translationHeight)
+        self.container.masksToBounds = false
+
+        buildBaseLayers(rowsHeight: rowsHeight)
+    }
+
+    private static func splitLongWords(_ words: [LyricWord], maxWidth: CGFloat, font: UIFont) -> [LyricWord] {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        var result: [LyricWord] = []
+        for word in words {
+            let measured = ceil((word.text as NSString).size(withAttributes: attributes).width)
+            guard measured > maxWidth, word.text.count > 1 else {
+                result.append(word)
+                continue
+            }
+            let chars = Array(word.text)
+            let total = max(1, chars.count)
+            let duration = max(0.02, word.end - word.start)
+            var buffer = ""
+            var chunkStartIndex = 0
+            for (index, char) in chars.enumerated() {
+                let candidate = buffer + String(char)
+                let candidateWidth = ceil((candidate as NSString).size(withAttributes: attributes).width)
+                if !buffer.isEmpty, candidateWidth > maxWidth {
+                    let start = word.start + duration * Double(chunkStartIndex) / Double(total)
+                    let end = word.start + duration * Double(index) / Double(total)
+                    result.append(LyricWord(text: buffer, start: start, end: max(start + 0.01, end)))
+                    buffer = String(char)
+                    chunkStartIndex = index
+                } else {
+                    buffer = candidate
+                }
+            }
+            if !buffer.isEmpty {
+                let start = word.start + duration * Double(chunkStartIndex) / Double(total)
+                result.append(LyricWord(text: buffer, start: start, end: word.end))
+            }
+        }
+        return result
+    }
+
+    private func buildBaseLayers(rowsHeight: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let color = UIColor.label.withAlphaComponent(0.34)
+        for row in rows {
+            let layer = CATextLayer()
+            layer.string = NSAttributedString(string: row.text, attributes: [
+                .font: font,
+                .foregroundColor: color,
+            ])
+            layer.frame = CGRect(x: 0, y: row.y, width: width, height: row.height)
+            layer.contentsScale = contentsScale
+            layer.isWrapped = false
+            layer.truncationMode = .end
+            layer.alignmentMode = .left
+            container.addSublayer(layer)
+            baseLayers.append(layer)
+        }
+
+        if let translationText {
+            let layer = CATextLayer()
+            layer.string = NSAttributedString(string: translationText, attributes: [
+                .font: translationFont,
+                .foregroundColor: UIColor.label.withAlphaComponent(0.45),
+            ])
+            layer.frame = CGRect(x: 0, y: rowsHeight + 4, width: width, height: translationHeight)
+            layer.contentsScale = contentsScale
+            layer.isWrapped = true
+            layer.alignmentMode = .left
+            container.addSublayer(layer)
+            translationLayer = layer
+        }
+        CATransaction.commit()
+    }
+
+    func setActive(_ active: Bool) {
+        guard active != isActive else { return }
+        isActive = active
+        // 当前行略微放大提亮，非当前行缩小并降低不透明度；隐式动画负责平滑过渡。
+        container.opacity = active ? 1.0 : 0.62
+        container.transform = active
+            ? CATransform3DMakeScale(1.035, 1.035, 1)
+            : CATransform3DIdentity
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let baseColor = UIColor.label.withAlphaComponent(active ? 0.56 : 0.30)
+        for (layer, row) in zip(baseLayers, rows) {
+            layer.string = NSAttributedString(string: row.text, attributes: [
+                .font: font,
+                .foregroundColor: baseColor,
+            ])
+        }
+        if let translationLayer, let translationText {
+            translationLayer.string = NSAttributedString(string: translationText, attributes: [
+                .font: translationFont,
+                .foregroundColor: UIColor.label.withAlphaComponent(active ? 0.78 : 0.38),
+            ])
+        }
+        if active {
+            buildHighlights()
+        } else {
+            highlights.forEach { $0.layer.removeFromSuperlayer() }
+            highlights.removeAll()
+        }
+        CATransaction.commit()
+    }
+
+    private func buildHighlights() {
+        let highlightColor = UIColor.label
+        for token in tokens where !token.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let layer = CATextLayer()
+            layer.string = NSAttributedString(string: token.text, attributes: [
+                .font: font,
+                .foregroundColor: highlightColor,
+            ])
+            layer.frame = CGRect(x: token.x, y: token.y, width: token.width, height: rowHeight)
+            layer.contentsScale = contentsScale
+            layer.isWrapped = false
+            layer.alignmentMode = .left
+
+            let mask = CAGradientLayer()
+            mask.frame = layer.bounds
+            mask.colors = [
+                UIColor.white.cgColor,
+                UIColor.white.cgColor,
+                UIColor.clear.cgColor,
+            ]
+            mask.locations = [0, 0, NSNumber(value: Double(feather))]
+            mask.startPoint = CGPoint(x: 0, y: 0.5)
+            mask.endPoint = CGPoint(x: 1, y: 0.5)
+            layer.mask = mask
+
+            container.addSublayer(layer)
+            highlights.append(Highlight(token: token, layer: layer, mask: mask))
+        }
+    }
+
+    func update(time: Double) {
+        guard isActive, !highlights.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for highlight in highlights {
+            let start = highlight.token.word.start
+            let end = highlight.token.word.end
+            let duration = max(0.01, end - start)
+            let progress = min(max((time - start) / duration, 0), 1)
+            let p = NSNumber(value: Double(progress))
+            if progress <= 0 {
+                highlight.mask.locations = [0, 0, NSNumber(value: Double(feather))]
+            } else if progress >= 1 {
+                highlight.mask.locations = [0, 1, 1]
+            } else {
+                let featherEnd = min(1, progress + Double(feather))
+                highlight.mask.locations = [0, p, NSNumber(value: featherEnd)]
+            }
+
+            // 长音节：扫光中段轻微放大 + 轮廓外光，结束后自动回落。
+            let isLongNote = duration >= 1.2
+            let envelope = isLongNote ? sin(Double.pi * progress) : 0
+            let scale = 1 + 0.045 * CGFloat(envelope)
+            highlight.layer.transform = CATransform3DMakeScale(scale, scale, 1)
+            highlight.layer.shadowColor = UIColor.label.cgColor
+            highlight.layer.shadowOffset = .zero
+            highlight.layer.shadowOpacity = Float(0.65 * envelope)
+            highlight.layer.shadowRadius = CGFloat(4 + 7 * envelope)
+        }
+        CATransaction.commit()
+    }
+}

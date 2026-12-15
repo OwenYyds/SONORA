@@ -106,6 +106,41 @@ struct PlayerPressStyle: ButtonStyle {
     }
 }
 
+/// 播放控制按钮：按下时缩放 + 圆形按压底色 + 弹性回弹，和 Apple Music 的播控手感一致。
+private struct PlayerTransportButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.86 : 1)
+            .background {
+                Circle()
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.12 : 0))
+                    .scaleEffect(configuration.isPressed ? 1 : 0.82)
+            }
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+private struct PlayerTransportButton: View {
+    let systemImage: String
+    let buttonSize: CGFloat
+    let iconSize: CGFloat
+    var iconWeight: Font.Weight = .semibold
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: iconWeight))
+                .foregroundStyle(.primary)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PlayerTransportButtonStyle())
+    }
+}
+
 struct PlayerView: View {
     var namespace: Namespace.ID? = nil
     @Binding var isPresented: Bool
@@ -123,6 +158,17 @@ struct PlayerView: View {
     @State private var blurredBackground: UIImage?
     /// 已加载封面的歌曲 id：重复打开播放页时不重置，避免闪白
     @State private var loadedTrackID = ""
+    /// 歌词加载与文档状态（高频播放时间不经过这里）
+    @StateObject private var lyrics = LyricsController()
+    @State private var showLyrics = false
+    /// 播放页展开/收起期间用静态快照，实时歌词层等转场结束后再启用
+    @State private var isPageTransitioning = false
+    @State private var liveLyricsVisible = false
+    /// 全屏歌词：暂时隐藏播放控件，只保留顶部歌曲信息栏和歌词；按住歌词上下滑动切换
+    @State private var isLyricsFullscreen = false
+    /// 全屏切换动画期间暂停歌词/背景的高频刷新，避免 120Hz 设备上抢帧
+    @State private var isLyricsTransitioning = false
+    @State private var fullscreenTransitionToken = UUID()
     @Environment(\.colorScheme) private var colorScheme
 
     /// 播放页显示的歌曲：正在播放优先，其次上次播放（占位状态）
@@ -130,48 +176,50 @@ struct PlayerView: View {
         player.current ?? player.lastPlayed
     }
 
+    /// 待播清单在展开/收起动画期间也要保持挂载，避免页面先露出歌词/封面。
+    private var isQueueVisible: Bool {
+        showQueue && (isPresented || isPageTransitioning) && !isLyricsFullscreen
+    }
+
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.3))
-                    .frame(width: 36, height: 5)
-                    .padding(.top, 8)
-
-                header
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-
-                Spacer(minLength: 12)
-
-                Group {
-                    if showQueue, isPresented {
-                        queueSection
-                            .frame(height: Self.middleAreaHeight)
-                            .padding(.horizontal, 16)
-                    } else {
-                        contentArea
-                            .frame(height: Self.middleAreaHeight)
-                            .padding(.horizontal, 16)
-                    }
+                if !isLyricsFullscreen {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.3))
+                        .frame(width: 36, height: 5)
+                        .padding(.top, 8)
+                        .transition(.opacity)
                 }
 
-                Spacer(minLength: 16)
-
-                progressBlock
+                // 全屏歌词保留 Apple Music 顶部歌曲信息栏，只隐藏播放控制区。
+                header
                     .padding(.horizontal, 16)
+                    .padding(.top, isLyricsFullscreen ? 8 : 12)
 
-                controls
-                    .padding(.top, 12)
+                Spacer(minLength: isLyricsFullscreen ? 8 : 12)
 
-                volumeBlock
-                    .padding(.horizontal, 16)
-                    .padding(.top, 16)
+                // 歌词/封面与待播清单共用同一容器：切换时只隐藏内容，不销毁重建歌词层，
+                // 避免从待播清单切回歌词时重新布局、跳行或闪烁。
+                ZStack {
+                    contentArea
+                        .opacity(isQueueVisible ? 0 : 1)
+                        .allowsHitTesting(!isQueueVisible || isLyricsFullscreen)
+                    if isQueueVisible {
+                        // 待播清单和播放页是同一个视图层级：展开/收起时整页一起位移，
+                        // 不再单独淡入，避免出现“列表先出现、页面后展开”的割裂感。
+                        queueSection
+                    }
+                }
+                .frame(height: isLyricsFullscreen ? nil : Self.middleAreaHeight)
+                .frame(maxHeight: isLyricsFullscreen ? .infinity : nil)
+                .padding(.horizontal, isLyricsFullscreen ? 0 : 16)
 
-                bottomBar
-                    .padding(.top, 12)
-
-            Spacer(minLength: 8)
+                if !isLyricsFullscreen {
+                    // 只做位移，不做整块底部控件的透明度动画，避免包含 UIKit 控件的层级离屏合成。
+                    bottomChrome
+                        .transition(.move(edge: .bottom))
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -213,12 +261,27 @@ struct PlayerView: View {
         .onChange(of: isPresented) { _, presented in
             if presented {
                 dragOffset = 0
+                isLyricsFullscreen = false
+                isLyricsTransitioning = false
+                isPageTransitioning = true
+                liveLyricsVisible = false
+                Task {
+                    try? await Task.sleep(nanoseconds: 360_000_000)
+                    guard isPresented else { return }
+                    isPageTransitioning = false
+                    liveLyricsVisible = lyrics.hasLyrics
+                }
             } else {
+                liveLyricsVisible = false
+                isLyricsFullscreen = false
+                isLyricsTransitioning = false
+                isPageTransitioning = true
                 // 收起动画结束后复位下拉位移
                 Task {
                     try? await Task.sleep(nanoseconds: 520_000_000)
                     guard !isPresented else { return }
                     dragOffset = 0
+                    isPageTransitioning = false
                 }
             }
         }
@@ -227,12 +290,15 @@ struct PlayerView: View {
                 loadedTrackID = ""
                 backgroundImage = nil
                 blurredBackground = nil
+                showLyrics = false
+                liveLyricsVisible = false
+                lyrics.clear()
                 return
             }
-            // 同一首歌重复打开播放页：沿用已加载的封面，避免闪白
+            // 同一首歌重复打开播放页：沿用已加载的封面与歌词，避免闪白
             guard loadedTrackID != track.id else { return }
-            // 预加载：切歌后稍等片刻（让播放先起来），提前把封面 / 模糊背景准备好，
-            // 这样用户点开播放页时不再现下载封面
+            // 预加载：切歌后稍等片刻（让播放先起来），提前把封面 / 模糊背景 / 歌词准备好，
+            // 这样用户点开播放页时不再现下载封面、现解析歌词
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard displayTrack?.id == track.id else { return }
             loadedTrackID = track.id
@@ -240,11 +306,23 @@ struct PlayerView: View {
             backgroundImage = await CoverService.shared.image(for: track)
             guard displayTrack?.id == track.id else { return }
             blurredBackground = await Self.makeBlurredBackground(from: backgroundImage)
+            guard displayTrack?.id == track.id else { return }
+
+            // 歌词在后台加载/解析，不阻塞播放与播放页转场
+            await lyrics.load(track: track, source: sources)
+            guard displayTrack?.id == track.id else { return }
+            showLyrics = lyrics.hasLyrics
+            if isPresented, !isPageTransitioning, lyrics.hasLyrics {
+                liveLyricsVisible = true
+            }
         }
         .task {
             #if DEBUG
             if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_QUEUE"] == "1" {
                 showQueue = true
+            }
+            if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_LYRICS"] == "1", lyrics.hasLyrics {
+                showLyrics = true
             }
             #endif
         }
@@ -293,18 +371,13 @@ struct PlayerView: View {
 
     private var background: some View {
         ZStack {
-            if let image = blurredBackground {
-                Image(uiImage: image)
-                    .resizable()
-                    .interpolation(.medium)
-                    .scaledToFill()
-            } else {
-                LinearGradient(
-                    colors: [AM.accent.opacity(0.55), Color.black],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
+            // 兜底层必须不透明：封面缺失或加载失败时，避免播放页透出底层 Tab 内容。
+            Color(uiColor: .systemBackground)
+            ReactiveBackgroundView(
+                image: blurredBackground,
+                isActive: isPresented && !isPageTransitioning && !isLyricsTransitioning,
+                energyProvider: { player.audioEnergy }
+            )
             LinearGradient(
                 stops: [
                     .init(color: scrim.opacity(colorScheme == .dark ? 0.28 : 0.42), location: 0),
@@ -494,13 +567,66 @@ struct PlayerView: View {
     static let middleAreaHeight: CGFloat = 420
 
     private var contentArea: some View {
-        TrackCover(
-            track: player.current ?? player.lastPlayed ?? placeholderTrack,
-            size: 300,
-            cornerRadius: AM.largeCoverCorner
-        )
-        .shadow(color: .black.opacity(0.35), radius: 16, y: 10)
-        .frame(maxWidth: .infinity)
+        Group {
+            if showLyrics, let document = lyrics.document, !document.isEmpty {
+                // 歌词视图始终使用同一套 CALayer 渲染；页面转场只暂停刷新，不切换到快照，
+                // 避免展开过程中出现字体/字号切换。
+                KaraokeLyricsView(
+                    document: document,
+                    player: player,
+                    isActive: liveLyricsVisible && !isPageTransitioning && !isQueueVisible && !isLyricsTransitioning,
+                    isFullscreen: isLyricsFullscreen,
+                    isTransitioning: isLyricsTransitioning,
+                    isPageTransitioning: isPageTransitioning,
+                    onSetFullscreen: { fullscreen in
+                        let token = UUID()
+                        fullscreenTransitionToken = token
+                        isLyricsTransitioning = true
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                            isLyricsFullscreen = fullscreen
+                        }
+                        Task {
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                            guard fullscreenTransitionToken == token else { return }
+                            isLyricsTransitioning = false
+                        }
+                    },
+                    onSeek: { seconds in
+                        player.seek(toSeconds: seconds)
+                    }
+                )
+            } else {
+                TrackCover(
+                    track: player.current ?? player.lastPlayed ?? placeholderTrack,
+                    size: 300,
+                    cornerRadius: AM.largeCoverCorner
+                )
+                .shadow(color: .black.opacity(0.35), radius: 16, y: 10)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 底部播放区
+
+    private var bottomChrome: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 16)
+
+            progressBlock
+                .padding(.horizontal, 16)
+
+            controls
+                .padding(.top, 12)
+
+            volumeBlock
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+
+            bottomBar
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+        }
     }
 
     // MARK: - 进度 / 控制 / 音量 / 底部
@@ -511,40 +637,33 @@ struct PlayerView: View {
 
     private var controls: some View {
         HStack(spacing: 58) {
-            Button {
+            PlayerTransportButton(
+                systemImage: "backward.fill",
+                buttonSize: 56,
+                iconSize: 28
+            ) {
                 Task { await coordinator.previous() }
-            } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.primary)
-                    .frame(width: 56, height: 56)
-                    .contentShape(Rectangle())
             }
-            Button {
+            PlayerTransportButton(
+                systemImage: player.isPlaying ? "pause.fill" : "play.fill",
+                buttonSize: 74,
+                iconSize: 44
+            ) {
                 if player.current != nil {
                     player.toggle()
                 } else if player.lastPlayed != nil {
                     // 占位状态：继续上次退出时的歌单
                     Task { await coordinator.resumeLastQueue() }
                 }
-            } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 44))
-                    .foregroundStyle(.primary)
-                    .frame(width: 74, height: 74)
-                    .contentShape(Rectangle())
             }
-            Button {
+            PlayerTransportButton(
+                systemImage: "forward.fill",
+                buttonSize: 56,
+                iconSize: 28
+            ) {
                 Task { await coordinator.next() }
-            } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.primary)
-                    .frame(width: 56, height: 56)
-                    .contentShape(Rectangle())
             }
         }
-        .buttonStyle(PlayerPressStyle())
     }
 
     private var volumeBlock: some View {
@@ -563,6 +682,19 @@ struct PlayerView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
+            bottomButton(
+                systemImage: "text.quote",
+                enabled: lyrics.hasLyrics,
+                highlighted: showLyrics && !showQueue
+            ) {
+                // 待播清单打开时，点歌词按钮应直接切回歌词页，而不是只切换 showLyrics。
+                if showQueue {
+                    showQueue = false
+                    showLyrics = true
+                } else {
+                    showLyrics.toggle()
+                }
+            }
             AirPlayRouteButton()
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
@@ -575,7 +707,7 @@ struct PlayerView: View {
                 showQueue.toggle()
             }
         }
-        .padding(.horizontal, 40)
+        .padding(.horizontal, 24)
     }
 
     private func bottomButton(

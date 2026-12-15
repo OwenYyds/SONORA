@@ -21,9 +21,14 @@
 
 ### 当前状态（重要）
 
-- **歌词功能已整套移除**：旧 Metal 歌词引擎（`SONORA/Stage/Metal/`，14 个文件）+ `LyricsController` + 歌词相关 UI/设置/音源 `lyric` action 全部删除（commit `3b114dc`）。用户正在研究新的歌词方案，**不要擅自恢复**。
-  - 旧实现仍可从 git 取回参考：`git checkout 8138b19 -- SONORA/Stage/Metal SONORA/Player/LyricsController.swift`
-- 播放页中间区域现在显示大封面；底栏只有 AirPlay + 待播清单。
+- **歌词 P0/P1/P2 已实现主要能力**：旧 Metal 歌词引擎（`SONORA/Stage/Metal/`，14 个文件）已删除（commit `3b114dc`），不要恢复；当前使用 `SONORA/Lyrics/` 下的 Core Animation 逐字歌词 + 静态快照转场。
+  - 已支持 LRC / 增强 LRC / YRC / 基础 TTML 解析；LX 音源 `lyric` action 与酷我/酷狗/网易云兜底已恢复。
+  - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。
+  - 转场优化：页面展开时歌词始终使用同一 CALayer 视图（不切快照），并在动画前同步当前行；待播清单在展开动画期间隐藏、动画结束后淡入；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
+  - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 径向光斑；无封面时用渐变兜底）。
+  - 仍待打磨：非当前行真实高斯模糊、音频输出延迟补偿、歌词翻译开关。
+  - 旧 Metal 实现仍可从 git 取回参考：`git checkout 8138b19 -- SONORA/Stage/Metal SONORA/Player/LyricsController.swift`
+- 播放页中间区域显示大封面或歌词；底栏从左到右为歌词 / AirPlay / 待播清单。
 - 本地 `main` 领先 `origin/main` **10 个提交**（截至 `e810343`）；用户此前说「暂时不用 push」，**未经允许不要 push**。
 - GitHub Release `v1.0.9` 已发布（release id `482312704`，附件 `SONORA-1.0.9-unsigned.ipa`），但该 IPA 打包于若干后续修复之前（QQ 搜索修复、排行榜修复、队列持久化、歌手热歌等未进 IPA）。
 - 模拟器当前偏好：`lx.searchSource = kw`（可通过 launch argument 覆盖，见 §5）。
@@ -51,6 +56,12 @@ SONORA/
 ├── App/SONORAApp.swift          # @main，创建并注入 5 个 EnvironmentObject；启动时加载音源 + 自动更新检查
 ├── Models/Models.swift          # 核心模型 + 多个全局管理器（见下）
 ├── Player/PlayerEngine.swift    # PlayerEngine（AVPlayer 封装）+ PlaybackCoordinator（队列/模式/兜底）+ RepeatMode
+├── Lyrics/
+│   ├── LyricsModels.swift       # LyricLine / LyricWord / LyricsDocument
+│   ├── LyricsParser.swift       # LRC / 增强 LRC / YRC / TTML 解析
+│   ├── LyricsProvider.swift     # LX lyric action + 公开接口兜底 + LyricCache
+│   ├── LyricsController.swift   # 歌词加载状态（不承载高频播放时间）
+│   └── KaraokeLyricsView.swift  # UIKit + Core Animation 歌词视图与逐字扫光
 ├── Search/SearchService.swift   # 搜索/排行榜/歌单/歌手/歌手热歌 + CoverService + ChartService + ChartBoard
 ├── Source/SourceManager.swift   # 音源导入/持久化/自动更新/musicURL
 ├── Source/LXSourceRuntime.swift # JavaScriptCore 宿主与原生桥（request/md5/aes/rsa/timer）
@@ -82,7 +93,10 @@ README.md                        # 项目说明（功能、架构、截图、自
 | `PlayerEngine` | PlayerEngine.swift | AVPlayer 封装；`current` / `lastPlayed` / `isPlaying` / `duration` / `progressModel` / `errorMessage`；`play(track:url:quality:)` / `toggle()` / `seek(to:)` / `setPlaceholderTrack(_:)` / `stopForInvalidSource()`；回调 `onPlaybackFinished` / `onInvalidDuration` / `onNextCommand` / `onPreviousCommand`；`isSuspiciouslyShort(actual:expected:)` 检测 13 秒广告片段 |
 | `PlaybackCoordinator` | PlayerEngine.swift | `@Published queue` / `currentIndex` / `isShuffle` / `repeatMode` / `transientMessage`；`play(track:queue:)` / `play(record:queue:)` / `playAt` / `next` / `previous` / `resumeLastQueue()` / `toggleShuffle` / `cycleRepeatMode`；队列持久化 `lx.savedQueue` + `lx.savedQueueIndex`；跨音源兜底 `tryFallback`；异常时长兜底 `handleInvalidDuration`（`invalidTriedPlatforms` 防循环） |
 | `SourceManager` | SourceManager.swift | `stored` / `info` / `supportedQualities(for:)` / `importScript(from:)` / `importScript(fromRemote:)` / `reload()` / `remove()` / `checkUpdateOnLaunch()` / `musicURL(for:quality:)`；`ScriptStore` 存 `Library/Application Support/LXMusicSources/` |
-| `LXSourceRuntime` | LXSourceRuntime.swift | JSC 宿主；`init(source:...)` 解析 `inited`；`musicURL(source:musicInfo:quality:)`；原生桥：`lx.request`、MD5、AES、RSA、定时器 |
+| `LXSourceRuntime` | LXSourceRuntime.swift | JSC 宿主；`init(source:...)` 解析 `inited`；`musicURL(source:musicInfo:quality:)`、`lyric(source:musicInfo:)`；原生桥：`lx.request`、MD5、AES、RSA、定时器 |
+| `LyricsController` | LyricsController.swift | `document` / `status` / `load(track:source:)`；后台加载并解析歌词 |
+| `LyricProvider` | LyricsProvider.swift | 音源 `lyric` action + 酷我/酷狗/网易云兜底 |
+| `KaraokeLyricsView` | KaraokeLyricsView.swift | `UIViewRepresentable` 包装 CALayer 歌词；CADisplayLink 直接驱动逐字扫光与行滚动 |
 | `DownloadManager` | Models.swift | `records` / `pending` / `currentTrack` / `currentProgress` / `history`；`enqueue` / `retry` / `cancelPending` / `remove(ids:)` / `removeAll` / `clearHistory` / `isDownloaded` / `isDownloading` / `shareURL(for:)`；严格串行、进度节流 0.2s、<100KB 判失败 |
 | `PlaylistStore` | Models.swift | `playlists` / `create` / `rename` / `delete` / `add(_:to:)` / `removeTrack` / `replaceAll` / `tracks(in:)`；UserDefaults 持久化 |
 | `LXSyncManager` | Models.swift | LX Music 同步协议 v4：AES-128-ECB + RSA-OAEP 握手，WebSocket；`serverURL` / `password` / `isSyncing` / `status` / `startSync(store:)` |
@@ -120,7 +134,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 
 - `displayTrack = player.current ?? player.lastPlayed`（占位状态也能显示封面/标题）
 - 状态：`showQueue`、`dragOffset`（`@State`，下拉关闭用）、`backgroundImage`、`blurredBackground`（40x40 放大模糊，静态图）、`loadedTrackID`
-- `.task(id: displayTrack?.id)`：切歌后延迟 250ms 预加载封面 + 模糊背景（**已不再加载歌词**）
+- `.task(id: displayTrack?.id)`：切歌后延迟 250ms 预加载封面 + 模糊背景 + 歌词（歌词后台解析）
 - `contentArea`：大封面 300pt（`AM.largeCoverCorner`）
 - `progressBlock` → `PlayerProgressBlock`（Slider + 左右时间 + 中间「♪ 音质 · 音源」徽章）
 - `controls`：上一首 / 播放暂停 / 下一首，`PlayerPressStyle` 按压反馈（0.90 缩放）
@@ -273,7 +287,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 
 - 导入：本地 `.js` 文件或 http(s) 链接（`LX_AUTO_SOURCE_URL`）；`SourceManager.importScript` 存 `ScriptStore`，`LXSourceRuntime` 在 JSC 中执行，解析 `inited` 得 `sources[platform] = {name, type, actions, qualitys}`
 - 自动更新：`checkUpdateOnLaunch()`（仅链接导入），内容变化才替换；`SourcesView` 可手动「检查更新」
-- 调用 `lx.request` 时注入 LX 官方 preload（`LXUserAPI.js`），支持 `musicUrl` / `lyric`（lyric 已删除）/ 搜索类 action
+- 调用 `lx.request` 时注入 LX 官方 preload（`LXUserAPI.js`），支持 `musicUrl` / `lyric` / 搜索类 action
 - `SourceManager.musicURL(for:quality:)` 有 `MusicURLCache`；换音源/移除时清空 `MusicURLCache`
 
 ### 下载
@@ -358,7 +372,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 
 ## 9. 后续待办 / 方向
 
-- **歌词（重做中，用户自行研究方案）**：需重新设计获取（酷我 / 酷狗 hash+关键词 / 网易云候选 / LX 音源 `lyric` action 参考 `git show 8138b19:SONORA/Player/LyricsController.swift`）与渲染（避免旧 Metal 方案的卡顿；可考虑 SwiftUI 文本歌词或轻量渲染），并重新加回设置项/播放页入口
+- **歌词后续打磨**：非当前行真实高斯模糊、音频输出延迟补偿、翻译开关、更多 Apple Music 细节；当前 P0/P1/P2 主链路已接通
 - 新功能冻结期间以**稳定性、性能、交互打磨**为主
 - 本地 `main` 领先 `origin/main` 10 个提交，等用户允许后推送；如发新版本需重新打包 IPA 覆盖 v1.0.9 附件
-- README 中的 `docs/screenshots/player.jpg` 仍是旧版带歌词的截图，重做歌词后需更新
+- README 中的 `docs/screenshots/player.jpg` 仍是旧版带歌词的截图，歌词视觉稳定后需更新

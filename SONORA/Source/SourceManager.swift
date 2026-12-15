@@ -92,6 +92,7 @@ final class SourceManager: ObservableObject {
         stored = record
         save()
         MusicURLCache.shared.clear()
+        LyricCache.shared.clear()
         info = nil
         runtime = nil
         if let previous, previous.fileName != fileName {
@@ -182,6 +183,7 @@ final class SourceManager: ObservableObject {
         runtime = nil
         errorMessage = nil
         MusicURLCache.shared.clear()
+        LyricCache.shared.clear()
         UserDefaults.standard.removeObject(forKey: storageKey)
     }
 
@@ -211,6 +213,39 @@ final class SourceManager: ObservableObject {
         )
         MusicURLCache.shared.set(url, for: cacheKey)
         return url
+    }
+
+    func supportsLyric(for platform: MusicPlatform) -> Bool {
+        info?.sources[platform.rawValue]?.actions.contains("lyric") ?? false
+    }
+
+    /// 请求歌词。返回 lyric / tlyric / rlyric / lxlyric 字段。
+    func lyric(for track: MusicTrack) async throws -> [String: Any] {
+        guard let runtime, let info, let stored else {
+            throw AppError.message("请先在「音源」页导入 LX 音源")
+        }
+        guard let capability = info.sources[track.platform.rawValue] else {
+            throw AppError.message("当前音源不支持 \(track.platform.title)")
+        }
+        guard capability.actions.contains("lyric") else {
+            throw AppError.message("当前音源不支持歌词")
+        }
+        let cacheKey = [
+            stored.id.uuidString,
+            track.platform.rawValue,
+            track.songmid,
+            track.name,
+            track.singer,
+        ].joined(separator: "|")
+        if let cached = LyricCache.shared.value(for: cacheKey) {
+            return cached
+        }
+        let payload = try await runtime.lyric(
+            source: track.platform.rawValue,
+            musicInfo: track.payload
+        )
+        LyricCache.shared.set(payload, for: cacheKey)
+        return payload
     }
 
     func dismissError() { errorMessage = nil }
