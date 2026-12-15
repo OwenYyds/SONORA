@@ -7,12 +7,6 @@ final class PlayerPresentationModel: ObservableObject {
     @Published var isPresented = false
     /// 迷你播放器在屏幕坐标系中的位置：播放页展开/收起动画以此为起点
     @Published var miniPlayerFrame: CGRect = .zero
-    /// 播放页收起完成后递增，驱动 mini player 做一次“接住”回弹。
-    @Published var miniPlayerCollapsePulse = 0
-
-    func triggerMiniPlayerCollapsePulse() {
-        miniPlayerCollapsePulse &+= 1
-    }
 
     func updateMiniPlayerFrame(_ frame: CGRect) {
         guard frame.height > 1, abs(frame.minY - miniPlayerFrame.minY) > 0.5 || abs(frame.height - miniPlayerFrame.height) > 0.5 else { return }
@@ -68,7 +62,6 @@ struct ContentView: View {
                 player: player,
                 coordinator: coordinator,
                 isPresented: $playerPresentation.isPresented,
-                collapsePulse: playerPresentation.miniPlayerCollapsePulse,
                 namespace: playerNamespace,
                 onFrameChange: { frame in
                     playerPresentation.updateMiniPlayerFrame(frame)
@@ -162,15 +155,6 @@ struct ContentView: View {
                 playerPresentation.isPresented = true
             }
             #endif
-        }
-        .onChange(of: playerPresentation.isPresented) { _, presented in
-            guard !presented else { return }
-            // 等 Zoom 收起动画基本完成，再让 mini player 轻轻回弹一下，像被它“接住”。
-            Task {
-                try? await Task.sleep(nanoseconds: 480_000_000)
-                guard !playerPresentation.isPresented else { return }
-                playerPresentation.triggerMiniPlayerCollapsePulse()
-            }
         }
         .task {
             #if DEBUG
@@ -296,10 +280,16 @@ struct PlayerOverlayHost: View {
 /// 真正观察播放页呈现状态并执行 mini player ↔ 全屏 Zoom 转场的叶子视图。
 /// 单独拆出是为了避免 GeometryReader 内容闭包不随 @ObservedObject 更新。
 private struct PlayerOverlayShell: View {
+    @EnvironmentObject private var player: PlayerEngine
     @ObservedObject var presentation: PlayerPresentationModel
     var namespace: Namespace.ID
     let proxy: GeometryProxy
     let windowSafeTop: CGFloat
+
+    @State private var shellVisible = false
+    @State private var shellExpanded = false
+
+    private let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
 
     var body: some View {
         let fullSize = proxy.size
@@ -316,23 +306,29 @@ private struct PlayerOverlayShell: View {
             )
             : CGRect(x: 20, y: fullSize.height - 112, width: fullSize.width - 40, height: 56)
 
-        let shellFrame = presentation.isPresented ? fullRect : miniLocal
+        let shellFrame = shellExpanded ? fullRect : miniLocal
         let safeTop = max(proxy.safeAreaInsets.top, windowSafeTop)
         let contentScale = max(0.84, min(0.96, miniLocal.width / max(1, fullSize.width)))
-        let contentCenter = presentation.isPresented
+        let contentCenter = shellExpanded
             ? CGPoint(x: fullSize.width * 0.5, y: fullSize.height * 0.5)
             : CGPoint(
                 x: shellFrame.width * 0.5,
                 y: (fullSize.height * contentScale) * 0.5 - (safeTop + 10) * contentScale
             )
-        let cornerRadius = presentation.isPresented
+        let cornerRadius = shellExpanded
             ? 30
             : min(miniLocal.height * 0.5, 28)
-        let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
+        let snapshotSize = miniLocal.size
+        let snapshotCenter = CGPoint(
+            x: shellFrame.width * 0.5,
+            y: shellFrame.height - snapshotSize.height * 0.5
+        )
+        let track = player.current ?? player.lastPlayed
 
         // 参考 GlowMusic 的 Zoom 转场：
-        // 外层 shell 是裁剪容器，从 mini player 胶囊矩形扩展/收缩到全屏；
-        // 内层播放页始终是全屏尺寸，通过轻微缩放 + 淡入淡出融进/融出 mini player。
+        // 外层 shell 从 mini player 胶囊矩形扩展/收缩到全屏；
+        // 内层播放页始终是全屏尺寸，展开时轻微缩放并淡入；
+        // 收起时播放页淡出，同时 shell 底部的 mini player 快照淡入，最后交接给真实 mini player。
         ZStack(alignment: .topLeading) {
             PlayerView(
                 namespace: namespace,
@@ -341,16 +337,91 @@ private struct PlayerOverlayShell: View {
             )
                 .frame(width: fullSize.width, height: fullSize.height)
                 .ignoresSafeArea(edges: .bottom)
-                .scaleEffect(presentation.isPresented ? 1 : contentScale)
+                .scaleEffect(shellExpanded ? 1 : contentScale)
                 .position(x: contentCenter.x, y: contentCenter.y)
-                .opacity(presentation.isPresented ? 1 : 0)
-                .animation(spring, value: presentation.isPresented)
+                .opacity(shellExpanded ? 1 : 0)
+                .animation(
+                    shellExpanded
+                        ? .easeOut(duration: 0.22).delay(0.02)
+                        : .easeIn(duration: 0.20).delay(0.18),
+                    value: shellExpanded
+                )
+
+            if let track {
+                MiniPlayerSnapshotView(player: player, track: track)
+                    .frame(width: snapshotSize.width, height: snapshotSize.height)
+                    .position(x: snapshotCenter.x, y: snapshotCenter.y)
+                    .opacity(shellExpanded ? 0 : 1)
+                    .animation(
+                        shellExpanded
+                            ? .easeIn(duration: 0.12)
+                            : .easeOut(duration: 0.18).delay(0.18),
+                        value: shellExpanded
+                    )
+            }
         }
         .frame(width: shellFrame.width, height: shellFrame.height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .position(x: shellFrame.midX, y: shellFrame.midY)
-        .animation(spring, value: presentation.isPresented)
+        .animation(spring, value: shellExpanded)
+        .opacity(shellVisible ? 1 : 0)
         .allowsHitTesting(presentation.isPresented)
+        .onAppear {
+            shellVisible = presentation.isPresented
+            shellExpanded = presentation.isPresented
+        }
+        .onChange(of: presentation.isPresented) { _, presented in
+            if presented {
+                shellVisible = true
+                // 先让 shell 在 mini player 位置出现一帧，再展开，避免直接跳到全屏。
+                DispatchQueue.main.async {
+                    withAnimation(spring) { shellExpanded = true }
+                }
+            } else {
+                withAnimation(spring) { shellExpanded = false }
+                Task {
+                    try? await Task.sleep(nanoseconds: 560_000_000)
+                    guard !presentation.isPresented else { return }
+                    // 收起结束后隐藏 shell，把位置交还给真实 mini player。
+                    shellVisible = false
+                }
+            }
+        }
+    }
+}
+
+/// 收起/展开过程中显示在 shell 底部的 mini player 快照。
+/// 不参与真实交互，只负责在最后交接给系统 tabViewBottomAccessory。
+private struct MiniPlayerSnapshotView: View {
+    @ObservedObject var player: PlayerEngine
+    let track: MusicTrack
+
+    var body: some View {
+        HStack(spacing: 10) {
+            TrackCover(track: track, size: 36, cornerRadius: 8)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                Text(track.singer)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 36, height: 36)
+            Image(systemName: "forward.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 36, height: 36)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ultraThinMaterial, in: Capsule())
     }
 }
 
