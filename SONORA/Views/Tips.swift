@@ -80,8 +80,10 @@ final class TipCenter: ObservableObject {
 struct TipOverlay: View {
     @ObservedObject private var center = TipCenter.shared
 
-    /// 全局位置规则：居中偏上（屏幕高度的 38% 处）
-    static let verticalAnchorRatio: CGFloat = 0.38
+    /// 全局位置规则：确认框居中偏上（屏幕高度的 38% 处），轻提示靠顶部显示
+    static let confirmAnchorRatio: CGFloat = 0.38
+    /// 轻提示距离顶部安全区的偏移
+    static let toastTopOffset: CGFloat = 54
 
     var body: some View {
         GeometryReader { proxy in
@@ -90,17 +92,24 @@ struct TipOverlay: View {
                     Group {
                         if tip.confirmTitle != nil {
                             confirmDialog(tip)
+                                .padding(.horizontal, 28)
+                                .frame(maxWidth: 340)
+                                .position(
+                                    x: proxy.size.width / 2,
+                                    y: proxy.size.height * Self.confirmAnchorRatio
+                                )
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
                         } else {
                             toastPill(tip)
+                                .padding(.horizontal, 28)
+                                .frame(maxWidth: 340)
+                                .position(
+                                    x: proxy.size.width / 2,
+                                    y: proxy.safeAreaInsets.top + Self.toastTopOffset
+                                )
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
                         }
                     }
-                    .padding(.horizontal, 28)
-                    .frame(maxWidth: 340)
-                    .position(
-                        x: proxy.size.width / 2,
-                        y: proxy.size.height * Self.verticalAnchorRatio
-                    )
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
