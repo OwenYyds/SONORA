@@ -124,7 +124,7 @@ final class PlayerEngine: NSObject, ObservableObject {
                         }
                         self.duration = seconds
                     }
-                    self?.attachAudioTapIfNeeded(to: item)
+                    await self?.attachAudioTapIfNeeded(to: item)
                     self?.updateNowPlaying()
                 case .failed:
                     self?.isLoading = false
@@ -276,9 +276,12 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     func dismissError() { errorMessage = nil }
 
-    private func attachAudioTapIfNeeded(to item: AVPlayerItem) {
+    private func attachAudioTapIfNeeded(to item: AVPlayerItem) async {
         guard item.audioMix == nil else { return }
-        guard let track = item.asset.tracks(withMediaType: .audio).first else { return }
+        guard let tracks = try? await item.asset.loadTracks(withMediaType: .audio),
+              let track = tracks.first else { return }
+        // 异步加载轨道期间可能已经切歌，避免把旧的 tap 挂到新 item 上。
+        guard self.player?.currentItem === item else { return }
         let analyzer = AudioEnergyAnalyzer()
         guard let tap = analyzer.makeTap() else {
             DebugLog.write("[AUDIO] tap create failed")

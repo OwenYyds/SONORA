@@ -1275,7 +1275,7 @@ struct PlaylistDetailView: View {
                 let t = track(for: saved)
                 return t.name.lowercased().contains(keyword)
                     || t.singer.lowercased().contains(keyword)
-                    || (t.albumName ?? "").lowercased().contains(keyword)
+                    || t.albumName.lowercased().contains(keyword)
             }
         }
         switch sortOption {

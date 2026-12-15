@@ -111,7 +111,7 @@ enum LyricProvider {
             let content = stringValue(item["lineLyric"])
             let minutes = Int(time) / 60
             let seconds = time - Double(minutes * 60)
-            text += String(format: "[%02d:%05.2f]%@\n", minutes, seconds, content)
+            text += String(format: "[%02d:%05.2f]%@\n", locale: Locale(identifier: "en_US_POSIX"), minutes, seconds, content)
         }
         guard !text.isEmpty else { throw AppError.message("暂无歌词") }
         DebugLog.write("[LYRIC] kuwo api")

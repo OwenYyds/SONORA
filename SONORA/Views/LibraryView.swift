@@ -159,12 +159,26 @@ enum LibraryPage: Hashable {
 
 @MainActor
 final class LibrarySnapshotCache {
-    private var key = ""
+    private var key: Int?
     private var value = LibrarySnapshot(songs: [])
 
     func snapshot(playlists: [UserPlaylist], downloads: [DownloadRecord]) -> LibrarySnapshot {
-        let newKey = playlists.map { "\($0.id):\($0.tracks.count)" }.joined(separator: ",")
-            + "|" + downloads.map(\.id).joined(separator: ",")
+        // 只比较 id/count 会在“删除一首又加入一首”等场景命中旧缓存；
+        // 用稳定哈希覆盖歌单顺序、歌曲顺序、更新时间和下载记录元数据。
+        var hasher = Hasher()
+        for playlist in playlists {
+            hasher.combine(playlist.id)
+            hasher.combine(playlist.updatedAt)
+            for track in playlist.tracks {
+                hasher.combine(track.id)
+            }
+        }
+        for record in downloads {
+            hasher.combine(record.id)
+            hasher.combine(record.quality)
+            hasher.combine(record.downloadedAt)
+        }
+        let newKey = hasher.finalize()
         if newKey == key { return value }
         key = newKey
         value = LibrarySnapshot.build(playlists: playlists, downloads: downloads)

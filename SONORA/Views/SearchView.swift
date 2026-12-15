@@ -487,21 +487,24 @@ struct SearchView: View {
     }
 
     private func clearResults() {
+        // 让已经在途的旧搜索失效，避免清空后旧结果又写回来。
+        searchToken = UUID()
         results = []
         playlistResults = []
         hasMore = false
         page = 1
+        isSearching = false
     }
 
     private func search(reset: Bool) async {
         let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let token = UUID()
-        searchToken = token
         if reset {
             page = 1
             clearResults()
         }
+        searchToken = token
         let source = currentSource
         DebugLog.write("[SEARCH] \(scope.rawValue) \(source.rawValue) \(text) page=\(page)")
         isSearching = true

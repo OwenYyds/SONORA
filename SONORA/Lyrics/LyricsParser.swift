@@ -437,7 +437,7 @@ enum LyricsParser {
         for item in items {
             let distance = abs(item.time - time)
             guard distance <= 0.4 else { continue }
-            if best == nil || distance < best!.distance {
+            if distance < (best?.distance ?? .infinity) {
                 best = (distance, item.text)
             }
         }

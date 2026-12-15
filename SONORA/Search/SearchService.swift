@@ -208,7 +208,7 @@ struct SearchService {
         var details: [String: Any] = [:]
         func add(_ type: String, hash: String, size: Int) {
             guard !hash.isEmpty, details[type] == nil else { return }
-            let sizeText = size > 0 ? String(format: "%.1fM", Double(size) / 1_048_576) : ""
+            let sizeText = size > 0 ? String(format: "%.1fM", locale: Locale(identifier: "en_US_POSIX"), Double(size) / 1_048_576) : ""
             types.append(["type": type, "size": sizeText])
             details[type] = ["hash": hash.uppercased(), "size": sizeText]
         }
@@ -431,7 +431,7 @@ struct SearchService {
         var types: [[String: Any]] = []
         var details: [String: Any] = [:]
         for (type, size) in sizes where size > 0 {
-            let sizeText = size > 0 ? String(format: "%.1fM", Double(size) / 1_048_576) : ""
+            let sizeText = size > 0 ? String(format: "%.1fM", locale: Locale(identifier: "en_US_POSIX"), Double(size) / 1_048_576) : ""
             types.append(["type": type, "size": sizeText])
             details[type] = ["size": sizeText]
         }

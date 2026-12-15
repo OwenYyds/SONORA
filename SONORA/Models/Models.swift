@@ -701,30 +701,36 @@ final class DownloadManager: ObservableObject {
         try? data.write(to: historyURL, options: [.atomic])
     }
 
-    func remove(_ record: DownloadRecord) {
+    private func deleteFiles(for record: DownloadRecord) {
         try? fileManager.removeItem(at: fileURL(record))
         if let cover = record.coverFileName {
             try? fileManager.removeItem(at: directory.appendingPathComponent(cover))
         }
+    }
+
+    func remove(_ record: DownloadRecord) {
+        deleteFiles(for: record)
         records.removeAll { $0.id == record.id }
         save()
     }
 
     func remove(ids: Set<String>) {
-        for record in records where ids.contains(record.id) {
-            remove(record)
-        }
+        guard !ids.isEmpty else { return }
+        let targets = records.filter { ids.contains($0.id) }
+        targets.forEach { deleteFiles(for: $0) }
+        records.removeAll { ids.contains($0.id) }
+        save()
     }
 
     func removeAll() {
-        for record in records {
-            remove(record)
-        }
+        records.forEach { deleteFiles(for: $0) }
+        records.removeAll()
+        save()
     }
 
     func remove(at offsets: IndexSet) {
-        let targets = offsets.compactMap { records.indices.contains($0) ? records[$0] : nil }
-        targets.forEach { remove($0) }
+        let ids = Set(offsets.compactMap { records.indices.contains($0) ? records[$0].id : nil })
+        remove(ids: ids)
     }
 
     func dismissError() { errorMessage = nil }
@@ -1022,8 +1028,10 @@ final class PlaylistStore: ObservableObject {
     }
 
     func remove(at offsets: IndexSet) {
-        let targets = offsets.compactMap { playlists.indices.contains($0) ? playlists[$0].id : nil }
-        for id in targets { delete(id) }
+        let targets = Set(offsets.compactMap { playlists.indices.contains($0) ? playlists[$0].id : nil })
+        guard !targets.isEmpty else { return }
+        playlists.removeAll { targets.contains($0.id) }
+        save()
     }
 
     func add(_ track: MusicTrack, to playlistID: String) {
