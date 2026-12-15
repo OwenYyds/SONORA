@@ -2033,9 +2033,7 @@ struct ChartSongsView: View {
         isSaving = true
         defer { isSaving = false }
         let target = playlists.create(name: board.name)
-        for track in tracks {
-            playlists.add(track, to: target.id)
-        }
+        playlists.add(tracks, to: target.id)
         TipCenter.shared.show("已收藏《\(board.name)》· \(tracks.count) 首", symbol: "heart.fill", tint: AM.accent)
     }
 

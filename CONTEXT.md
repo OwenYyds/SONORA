@@ -98,7 +98,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 | `LyricProvider` | LyricsProvider.swift | 音源 `lyric` action + 酷我/酷狗/网易云兜底 |
 | `KaraokeLyricsView` | KaraokeLyricsView.swift | `UIViewRepresentable` 包装 CALayer 歌词；CADisplayLink 直接驱动逐字扫光与行滚动 |
 | `DownloadManager` | Models.swift | `records` / `pending` / `currentTrack` / `currentProgress` / `history`；`enqueue` / `retry` / `cancelPending` / `remove(ids:)` / `removeAll` / `clearHistory` / `isDownloaded` / `isDownloading` / `shareURL(for:)`；严格串行、进度节流 0.2s、<100KB 判失败 |
-| `PlaylistStore` | Models.swift | `playlists` / `create` / `rename` / `delete` / `add(_:to:)` / `removeTrack` / `replaceAll` / `tracks(in:)`；UserDefaults 持久化 |
+| `PlaylistStore` | Models.swift | `playlists` / `create` / `rename` / `delete` / `add(_:to:)` / `add(_ tracks:to:)` / `removeTrack` / `replaceAll` / `tracks(in:)`；新建歌单与新加歌曲默认插入顶部；UserDefaults 持久化 |
 | `LXSyncManager` | Models.swift | LX Music 同步协议 v4：AES-128-ECB + RSA-OAEP 握手，WebSocket；`serverURL` / `password` / `isSyncing` / `status` / `startSync(store:)` |
 | `MusicURLCache` | Models.swift | 播放地址内存缓存（清缓存/换音源时清空） |
 | `SavedTrack` | Models.swift | `MusicTrack` 的 Codable 形式（`payloadJSON` 字符串存 payload）；用于 `lx.lastPlayedTrack` 和 `lx.savedQueue` |

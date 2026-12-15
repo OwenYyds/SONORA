@@ -867,9 +867,7 @@ struct SearchPlaylistView: View {
         }
 
         let target = playlists.create(name: playlist.name)
-        for track in all {
-            playlists.add(track, to: target.id)
-        }
+        playlists.add(all, to: target.id)
         tracks = all
         page = nextPage
         hasMore = more

@@ -836,6 +836,8 @@ struct SavedTrack: Codable, Identifiable {
     var interval: String
     var imageURLString: String?
     var payloadJSON: String
+    /// 歌曲加入歌单的时间；旧数据没有该字段时回退到歌单 updatedAt。
+    var addedAt: Date? = nil
 
     init(track: MusicTrack) {
         id = track.id
@@ -847,6 +849,7 @@ struct SavedTrack: Codable, Identifiable {
         albumId = track.albumId
         interval = track.interval
         imageURLString = track.imageURL?.absoluteString
+        addedAt = Date()
         if let data = try? JSONSerialization.data(withJSONObject: track.payload),
            let text = String(data: data, encoding: .utf8) {
             payloadJSON = text
@@ -998,7 +1001,8 @@ final class PlaylistStore: ObservableObject {
             createdAt: Date(),
             updatedAt: Date()
         )
-        playlists.append(playlist)
+        // 新歌单默认排在最前面。
+        playlists.insert(playlist, at: 0)
         save()
         return playlist
     }
@@ -1025,8 +1029,31 @@ final class PlaylistStore: ObservableObject {
     func add(_ track: MusicTrack, to playlistID: String) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
         guard !playlists[index].tracks.contains(where: { $0.id == track.id }) else { return }
-        playlists[index].tracks.append(SavedTrack(track: track))
+        var saved = SavedTrack(track: track)
+        saved.addedAt = Date()
+        // 新添加的歌曲默认排到歌单顶部。
+        playlists[index].tracks.insert(saved, at: 0)
         playlists[index].updatedAt = Date()
+        save()
+    }
+
+    /// 批量添加（收藏榜单 / 搜索歌单）：保持传入顺序整体插入顶部。
+    func add(_ tracks: [MusicTrack], to playlistID: String) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
+        let existing = Set(playlists[index].tracks.map(\.id))
+        var seen = existing
+        let now = Date()
+        var inserted: [SavedTrack] = []
+        for (offset, track) in tracks.enumerated() where !seen.contains(track.id) {
+            seen.insert(track.id)
+            var saved = SavedTrack(track: track)
+            // 让第一首保持最新的 addedAt，后续依次稍早，Library 的“最近添加”也能保持顺序。
+            saved.addedAt = now.addingTimeInterval(-Double(offset) * 0.001)
+            inserted.append(saved)
+        }
+        guard !inserted.isEmpty else { return }
+        playlists[index].tracks.insert(contentsOf: inserted, at: 0)
+        playlists[index].updatedAt = now
         save()
     }
 

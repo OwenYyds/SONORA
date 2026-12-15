@@ -38,7 +38,7 @@ struct LibrarySnapshot {
                         addedAt: existing.addedAt
                     )
                 } else {
-                    map[key] = LibraryTrack(track: track, isDownloaded: false, addedAt: playlist.updatedAt)
+                    map[key] = LibraryTrack(track: track, isDownloaded: false, addedAt: saved.addedAt ?? playlist.updatedAt)
                     order.append(key)
                 }
             }
