@@ -344,9 +344,11 @@ private struct PlayerOverlayShell: View {
                 .position(x: contentCenter.x, y: contentCenter.y)
                 .opacity(shellExpanded ? 1 : 0)
                 .animation(
+                    // 展开：先让 mini 快照退场，再让全屏内容淡入；收起：全屏内容先淡出，快照后淡入。
+                    // 两段错开，避免收缩末尾同时出现“播放页标题 + mini player 快照”的重影。
                     shellExpanded
-                        ? .easeOut(duration: 0.22).delay(0.02)
-                        : .easeIn(duration: 0.20).delay(0.18),
+                        ? .easeOut(duration: 0.20).delay(0.12)
+                        : .easeIn(duration: 0.16).delay(0.24),
                     value: shellExpanded
                 )
 
@@ -357,8 +359,8 @@ private struct PlayerOverlayShell: View {
                     .opacity(shellExpanded ? 0 : 1)
                     .animation(
                         shellExpanded
-                            ? .easeIn(duration: 0.12)
-                            : .easeOut(duration: 0.18).delay(0.18),
+                            ? .easeIn(duration: 0.10)
+                            : .easeOut(duration: 0.12).delay(0.42),
                         value: shellExpanded
                     )
             }
@@ -420,12 +422,16 @@ private struct MiniPlayerSnapshotView: View {
 
             Spacer(minLength: 4)
 
-            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 36, height: 36)
-            Image(systemName: "forward.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 36, height: 36)
+            // 必须和 MiniPlayerAccessoryView 的右侧按钮组保持一致：外层间距 10，按钮之间 4。
+            HStack(spacing: 4) {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 36, height: 36)
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 36, height: 36)
+            }
+            .foregroundStyle(.primary)
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
