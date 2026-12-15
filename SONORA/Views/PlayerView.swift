@@ -627,7 +627,8 @@ struct PlayerView: View {
 
             bottomBar
                 .padding(.top, 12)
-                .padding(.bottom, 8)
+                // 对齐 Apple Music：底栏按钮整体高于屏幕底部约 58pt，给 Home Indicator 留出呼吸空间。
+                .padding(.bottom, 58)
         }
     }
 
@@ -709,7 +710,7 @@ struct PlayerView: View {
                 showQueue.toggle()
             }
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 40)
     }
 
     private func bottomButton(
