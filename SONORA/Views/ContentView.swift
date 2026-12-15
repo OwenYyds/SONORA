@@ -258,15 +258,12 @@ struct PlayerOverlayHost: View {
 
     var body: some View {
         if player.current != nil || player.lastPlayed != nil {
-            let frame = presentation.miniPlayerFrame
-            let hasFrame = frame.height > 1 && frame.minY > 0
-            // 收起态：页面顶部对齐 mini player 所在位置（向下平移 frame.minY），展开时从那里向上滑出
-            let hiddenOffset: CGFloat = hasFrame ? frame.minY : 110
-
+            // 参照 Apple Music 的卡片式展开：底部锚定，卡片从 86% 高度弹性展开到全屏，
+            // 而不是整页从屏幕底部向上平移。这样待播清单和播放页始终是同一张卡片。
             PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
                 .ignoresSafeArea(edges: .bottom)
-                .offset(y: presentation.isPresented ? 0 : hiddenOffset)
-                .animation(.easeOut(duration: 0.30), value: presentation.isPresented)
+                .scaleEffect(presentation.isPresented ? 1 : 0.86, anchor: .bottom)
+                .animation(.spring(response: 0.36, dampingFraction: 0.86), value: presentation.isPresented)
                 .opacity(overlayVisible ? 1 : 0)
                 .allowsHitTesting(presentation.isPresented)
                 .onChange(of: presentation.isPresented) { _, presented in
