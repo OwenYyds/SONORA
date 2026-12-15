@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 播放页呈现状态：独立于底部栏模型，开关播放页不会让根视图（TabView）重绘
 @MainActor
@@ -254,57 +255,86 @@ struct PlayerOverlayHost: View {
     @ObservedObject var presentation: PlayerPresentationModel
     var namespace: Namespace.ID
 
+    private var windowSafeAreaTop: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?.safeAreaInsets.top ?? 59
+    }
+
     var body: some View {
         if player.current != nil || player.lastPlayed != nil {
             GeometryReader { proxy in
-                let fullSize = proxy.size
-                let fullRect = CGRect(origin: .zero, size: fullSize)
-                let containerFrame = proxy.frame(in: .global)
-                let miniGlobal = presentation.miniPlayerFrame
-                let hasMini = miniGlobal.width > 40 && miniGlobal.height > 20
-                let miniLocal = hasMini
-                    ? CGRect(
-                        x: miniGlobal.minX - containerFrame.minX,
-                        y: miniGlobal.minY - containerFrame.minY,
-                        width: miniGlobal.width,
-                        height: miniGlobal.height
-                    )
-                    : CGRect(x: 20, y: fullSize.height - 112, width: fullSize.width - 40, height: 56)
-
-                let shellFrame = presentation.isPresented ? fullRect : miniLocal
-                let safeTop = max(proxy.safeAreaInsets.top, 20)
-                let contentScale = max(0.84, min(0.96, miniLocal.width / max(1, fullSize.width)))
-                let contentCenter = presentation.isPresented
-                    ? CGPoint(x: fullSize.width * 0.5, y: fullSize.height * 0.5)
-                    : CGPoint(
-                        x: shellFrame.width * 0.5,
-                        y: (fullSize.height * contentScale) * 0.5 - (safeTop + 10) * contentScale
-                    )
-                let cornerRadius = presentation.isPresented
-                    ? 30
-                    : min(miniLocal.height * 0.5, 28)
-                let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
-
-                // 参考 GlowMusic 的 Zoom 转场：
-                // 外层 shell 是裁剪容器，从 mini player 胶囊矩形扩展/收缩到全屏；
-                // 内层播放页始终是全屏尺寸，通过轻微缩放 + 淡入淡出融进/融出 mini player。
-                ZStack(alignment: .topLeading) {
-                    PlayerView(namespace: namespace, isPresented: $presentation.isPresented)
-                        .frame(width: fullSize.width, height: fullSize.height)
-                        .ignoresSafeArea(edges: .bottom)
-                        .scaleEffect(presentation.isPresented ? 1 : contentScale)
-                        .position(x: contentCenter.x, y: contentCenter.y)
-                        .opacity(presentation.isPresented ? 1 : 0)
-                        .animation(spring, value: presentation.isPresented)
-                }
-                .frame(width: shellFrame.width, height: shellFrame.height)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .position(x: shellFrame.midX, y: shellFrame.midY)
-                .animation(spring, value: presentation.isPresented)
-                .allowsHitTesting(presentation.isPresented)
+                PlayerOverlayShell(
+                    presentation: presentation,
+                    namespace: namespace,
+                    proxy: proxy,
+                    windowSafeTop: windowSafeAreaTop
+                )
             }
-            .ignoresSafeArea(edges: .bottom)
+            .ignoresSafeArea()
         }
+    }
+}
+
+/// 真正观察播放页呈现状态并执行 mini player ↔ 全屏 Zoom 转场的叶子视图。
+/// 单独拆出是为了避免 GeometryReader 内容闭包不随 @ObservedObject 更新。
+private struct PlayerOverlayShell: View {
+    @ObservedObject var presentation: PlayerPresentationModel
+    var namespace: Namespace.ID
+    let proxy: GeometryProxy
+    let windowSafeTop: CGFloat
+
+    var body: some View {
+        let fullSize = proxy.size
+        let fullRect = CGRect(origin: .zero, size: fullSize)
+        let containerFrame = proxy.frame(in: .global)
+        let miniGlobal = presentation.miniPlayerFrame
+        let hasMini = miniGlobal.width > 40 && miniGlobal.height > 20
+        let miniLocal = hasMini
+            ? CGRect(
+                x: miniGlobal.minX - containerFrame.minX,
+                y: miniGlobal.minY - containerFrame.minY,
+                width: miniGlobal.width,
+                height: miniGlobal.height
+            )
+            : CGRect(x: 20, y: fullSize.height - 112, width: fullSize.width - 40, height: 56)
+
+        let shellFrame = presentation.isPresented ? fullRect : miniLocal
+        let safeTop = max(proxy.safeAreaInsets.top, windowSafeTop)
+        let contentScale = max(0.84, min(0.96, miniLocal.width / max(1, fullSize.width)))
+        let contentCenter = presentation.isPresented
+            ? CGPoint(x: fullSize.width * 0.5, y: fullSize.height * 0.5)
+            : CGPoint(
+                x: shellFrame.width * 0.5,
+                y: (fullSize.height * contentScale) * 0.5 - (safeTop + 10) * contentScale
+            )
+        let cornerRadius = presentation.isPresented
+            ? 30
+            : min(miniLocal.height * 0.5, 28)
+        let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
+
+        // 参考 GlowMusic 的 Zoom 转场：
+        // 外层 shell 是裁剪容器，从 mini player 胶囊矩形扩展/收缩到全屏；
+        // 内层播放页始终是全屏尺寸，通过轻微缩放 + 淡入淡出融进/融出 mini player。
+        ZStack(alignment: .topLeading) {
+            PlayerView(
+                namespace: namespace,
+                isPresented: $presentation.isPresented,
+                topSafeAreaInset: safeTop
+            )
+                .frame(width: fullSize.width, height: fullSize.height)
+                .ignoresSafeArea(edges: .bottom)
+                .scaleEffect(presentation.isPresented ? 1 : contentScale)
+                .position(x: contentCenter.x, y: contentCenter.y)
+                .opacity(presentation.isPresented ? 1 : 0)
+                .animation(spring, value: presentation.isPresented)
+        }
+        .frame(width: shellFrame.width, height: shellFrame.height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .position(x: shellFrame.midX, y: shellFrame.midY)
+        .animation(spring, value: presentation.isPresented)
+        .allowsHitTesting(presentation.isPresented)
     }
 }
 

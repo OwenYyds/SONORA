@@ -144,6 +144,7 @@ private struct PlayerTransportButton: View {
 struct PlayerView: View {
     var namespace: Namespace.ID? = nil
     @Binding var isPresented: Bool
+    var topSafeAreaInset: CGFloat = 0
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var sources: SourceManager
     @EnvironmentObject private var downloads: DownloadManager
@@ -221,6 +222,7 @@ struct PlayerView: View {
                         .transition(.move(edge: .bottom))
                 }
             }
+            .padding(.top, topSafeAreaInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(background)
