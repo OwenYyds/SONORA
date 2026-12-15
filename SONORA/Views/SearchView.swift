@@ -153,7 +153,7 @@ struct SearchView: View {
             .searchable(
                 text: $keyword,
                 placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索单曲 / 歌单 / 歌手"
+                prompt: "搜索单曲 / 歌单"
             )
             .onSubmit(of: .search) {
                 Task { await search(reset: true) }
