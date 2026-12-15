@@ -542,6 +542,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     private func playCurrent() async {
         guard queue.indices.contains(currentIndex) else { return }
+        invalidTriedPlatforms.removeAll()
         let track = queue[currentIndex]
         errorMessage = nil
         player.nowPlayingQueueIndex = currentIndex
@@ -598,7 +599,9 @@ final class PlaybackCoordinator: ObservableObject {
         // 播放源优先级：网易云 / QQ 音乐优先，其余排后
         let priority: [MusicPlatform] = [.wy, .tx, .kg, .kw, .mg]
         let platforms = priority.filter {
-            $0 != original.platform && info.sources[$0.rawValue] != nil
+            $0 != original.platform
+                && !invalidTriedPlatforms.contains($0)
+                && info.sources[$0.rawValue] != nil
         }
         guard !platforms.isEmpty else { return false }
 
@@ -650,17 +653,23 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     /// 音源返回了广告 / 过短音频：当作无法播放，走跨音源兜底
-    private var fallbackDepth = 0
+    /// 记录本轮已尝试过的平台，避免在多个音源之间来回循环
+    private var invalidTriedPlatforms: Set<MusicPlatform> = []
 
     private func handleInvalidDuration(_ track: MusicTrack) async {
-        guard fallbackDepth < 3 else { return }
         guard currentTrack?.id == track.id || player.current?.id == track.id else { return }
-        fallbackDepth += 1
-        defer { fallbackDepth = 0 }
+        invalidTriedPlatforms.insert(track.platform)
+        guard invalidTriedPlatforms.count < 5 else {
+            TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
+            player.stopForInvalidSource()
+            invalidTriedPlatforms.removeAll()
+            return
+        }
         TipCenter.shared.error("《\(track.name)》音源返回的音频异常（疑似广告片段），正在重新获取")
         if await tryFallback(from: track) { return }
         TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
         player.stopForInvalidSource()
+        invalidTriedPlatforms.removeAll()
     }
 
     /// 兜底流程里的 tips 间隔
