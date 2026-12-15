@@ -8,8 +8,11 @@ struct MiniPlayerAccessoryView: View {
     @ObservedObject var player: PlayerEngine
     @ObservedObject var coordinator: PlaybackCoordinator
     @Binding var isPresented: Bool
+    var collapsePulse: Int = 0
     var namespace: Namespace.ID
     var onFrameChange: ((CGRect) -> Void)? = nil
+    @State private var pulseScale: CGFloat = 1
+    @State private var pulseOffset: CGFloat = 0
 
     private var isCompact: Bool { placement == .inline }
 
@@ -72,6 +75,8 @@ struct MiniPlayerAccessoryView: View {
                 .foregroundStyle(.primary)
             }
             .padding(.horizontal, 12)
+            .scaleEffect(pulseScale)
+            .offset(y: pulseOffset)
             .background(
                 GeometryReader { proxy in
                     Color.clear
@@ -81,6 +86,15 @@ struct MiniPlayerAccessoryView: View {
                         }
                 }
             )
+            .onChange(of: collapsePulse) { _, _ in
+                // 先轻轻下沉，再弹簧回位；视觉上像播放页被 mini player 收进去。
+                pulseScale = 0.94
+                pulseOffset = 2
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.48)) {
+                    pulseScale = 1.0
+                    pulseOffset = 0
+                }
+            }
         }
     }
 }

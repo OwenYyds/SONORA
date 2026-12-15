@@ -7,6 +7,12 @@ final class PlayerPresentationModel: ObservableObject {
     @Published var isPresented = false
     /// 迷你播放器在屏幕坐标系中的位置：播放页展开/收起动画以此为起点
     @Published var miniPlayerFrame: CGRect = .zero
+    /// 播放页收起完成后递增，驱动 mini player 做一次“接住”回弹。
+    @Published var miniPlayerCollapsePulse = 0
+
+    func triggerMiniPlayerCollapsePulse() {
+        miniPlayerCollapsePulse &+= 1
+    }
 
     func updateMiniPlayerFrame(_ frame: CGRect) {
         guard frame.height > 1, abs(frame.minY - miniPlayerFrame.minY) > 0.5 || abs(frame.height - miniPlayerFrame.height) > 0.5 else { return }
@@ -62,6 +68,7 @@ struct ContentView: View {
                 player: player,
                 coordinator: coordinator,
                 isPresented: $playerPresentation.isPresented,
+                collapsePulse: playerPresentation.miniPlayerCollapsePulse,
                 namespace: playerNamespace,
                 onFrameChange: { frame in
                     playerPresentation.updateMiniPlayerFrame(frame)
@@ -155,6 +162,15 @@ struct ContentView: View {
                 playerPresentation.isPresented = true
             }
             #endif
+        }
+        .onChange(of: playerPresentation.isPresented) { _, presented in
+            guard !presented else { return }
+            // 等 Zoom 收起动画基本完成，再让 mini player 轻轻回弹一下，像被它“接住”。
+            Task {
+                try? await Task.sleep(nanoseconds: 480_000_000)
+                guard !playerPresentation.isPresented else { return }
+                playerPresentation.triggerMiniPlayerCollapsePulse()
+            }
         }
         .task {
             #if DEBUG
