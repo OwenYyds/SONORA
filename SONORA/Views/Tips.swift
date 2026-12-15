@@ -76,7 +76,7 @@ final class TipCenter: ObservableObject {
     }
 }
 
-/// 全局 tips / 确认框：统一显示在屏幕居中偏上位置
+/// 全局 tips / 确认框：统一显示在屏幕居中偏上位置，Apple Music / Liquid Glass 风格
 struct TipOverlay: View {
     @ObservedObject private var center = TipCenter.shared
 
@@ -87,14 +87,20 @@ struct TipOverlay: View {
         GeometryReader { proxy in
             ZStack {
                 if let tip = center.current {
-                    content(tip)
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: 420)
-                        .position(
-                            x: proxy.size.width / 2,
-                            y: proxy.size.height * Self.verticalAnchorRatio
-                        )
-                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    Group {
+                        if tip.confirmTitle != nil {
+                            confirmDialog(tip)
+                        } else {
+                            toastPill(tip)
+                        }
+                    }
+                    .padding(.horizontal, 28)
+                    .frame(maxWidth: 340)
+                    .position(
+                        x: proxy.size.width / 2,
+                        y: proxy.size.height * Self.verticalAnchorRatio
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -103,54 +109,77 @@ struct TipOverlay: View {
         .allowsHitTesting(center.current != nil)
     }
 
-    @ViewBuilder
-    private func content(_ tip: TipCenter.Tip) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: tip.symbol)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(tip.tint)
-                    .padding(.top, 1)
+    // MARK: - 轻提示：玻璃胶囊
 
-                Text(tip.text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            if let confirmTitle = tip.confirmTitle {
-                HStack(spacing: 10) {
-                    Spacer(minLength: 0)
-                    Button(tip.cancelTitle ?? "取消") {
-                        center.dismiss()
-                    }
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
-
-                    Button(confirmTitle) {
-                        let action = tip.action
-                        center.dismiss()
-                        action?()
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(tip.tint)
-                }
-            }
+    private func toastPill(_ tip: TipCenter.Tip) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: tip.symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tip.tint)
+            Text(tip.text)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(3)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08))
-        )
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
-        .onTapGesture {
-            if tip.confirmTitle == nil { center.dismiss() }
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+        .onTapGesture { center.dismiss() }
+    }
+
+    // MARK: - 二次确认：Apple 风格对话框
+
+    private func confirmDialog(_ tip: TipCenter.Tip) -> some View {
+        VStack(spacing: 0) {
+            Text(tip.text)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 20)
+                .padding(.top, 22)
+                .padding(.bottom, 20)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(height: 0.5)
+
+            HStack(spacing: 0) {
+                Button {
+                    center.dismiss()
+                } label: {
+                    Text(tip.cancelTitle ?? "取消")
+                        .font(.system(size: 17))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.12))
+                    .frame(width: 0.5, height: 50)
+
+                Button {
+                    let action = tip.action
+                    center.dismiss()
+                    action?()
+                } label: {
+                    Text(tip.confirmTitle ?? "确定")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(tip.tint)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
     }
 }
