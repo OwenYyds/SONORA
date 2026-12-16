@@ -305,7 +305,6 @@ private struct PlayerOverlayShell: View {
 
     @State private var shellVisible = false
     @State private var shellExpanded = false
-    @State private var snapshotVisible = false
 
     private let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
 
@@ -337,17 +336,8 @@ private struct PlayerOverlayShell: View {
         let cornerRadius = shellExpanded
             ? 0
             : min(miniLocal.height * 0.5, 28)
-        let snapshotSize = miniLocal.size
-        let snapshotCenter = CGPoint(
-            x: shellFrame.width * 0.5,
-            y: shellFrame.height - snapshotSize.height * 0.5
-        )
-        let track = player.current ?? player.lastPlayed
-
-        // 参考 GlowMusic 的 Zoom 转场：
-        // 外层 shell 从 mini player 胶囊矩形扩展/收缩到全屏；
-        // 内层播放页始终是全屏尺寸，展开时轻微缩放并淡入；
-        // 收起时播放页淡出，同时 shell 底部的 mini player 快照淡入，最后交接给真实 mini player。
+        // 外层 shell 从 mini player 胶囊矩形扩展/收缩到全屏；真实 mini player 始终保持可见，
+        // 不再使用快照覆盖它，避免转场最后时刻出现覆盖层或闪烁。
         ZStack(alignment: .topLeading) {
             PlayerView(
                 namespace: namespace,
@@ -360,25 +350,11 @@ private struct PlayerOverlayShell: View {
                 .position(x: contentCenter.x, y: contentCenter.y)
                 .opacity(shellExpanded ? 1 : 0)
                 .animation(
-                    // 展开：先让 mini 快照退场，再让全屏内容淡入；收起：全屏内容先淡出，快照后淡入。
-                    // 两段错开，避免收缩末尾同时出现“播放页标题 + mini player 快照”的重影。
                     shellExpanded
                         ? .easeOut(duration: 0.20).delay(0.12)
                         : .easeIn(duration: 0.16).delay(0.24),
                     value: shellExpanded
                 )
-
-            if let track {
-                MiniPlayerSnapshotView(
-                    player: player,
-                    track: track,
-                    isCompact: presentation.miniPlayerIsCompact
-                )
-                    .frame(width: snapshotSize.width, height: snapshotSize.height)
-                    .position(x: snapshotCenter.x, y: snapshotCenter.y)
-                    .opacity(snapshotVisible ? 1 : 0)
-                    .animation(.easeOut(duration: 0.12), value: snapshotVisible)
-            }
         }
         .frame(width: shellFrame.width, height: shellFrame.height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -389,83 +365,25 @@ private struct PlayerOverlayShell: View {
         .onAppear {
             shellVisible = presentation.isPresented
             shellExpanded = presentation.isPresented
-            snapshotVisible = false
-            presentation.hidesMiniPlayer = presentation.isPresented
+            presentation.hidesMiniPlayer = false
         }
         .onChange(of: presentation.isPresented) { _, presented in
+            presentation.hidesMiniPlayer = false
             if presented {
-                // 真实 mini player 先隐藏，shell 内的快照接替它，避免两层重叠。
-                snapshotVisible = false
-                presentation.hidesMiniPlayer = true
                 shellVisible = true
                 // 先让 shell 在 mini player 位置出现一帧，再展开，避免直接跳到全屏。
                 DispatchQueue.main.async {
                     withAnimation(spring) { shellExpanded = true }
                 }
             } else {
-                presentation.hidesMiniPlayer = true
                 withAnimation(spring) { shellExpanded = false }
-                withAnimation(.easeOut(duration: 0.12).delay(0.42)) {
-                    snapshotVisible = true
-                }
                 Task {
-                    // 先让真实 mini player 接管，再撤掉 shell，避免最后时刻快照盖在真实配件上。
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    guard !presentation.isPresented else { return }
-                    snapshotVisible = false
-                    presentation.hidesMiniPlayer = false
-                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    try? await Task.sleep(nanoseconds: 560_000_000)
                     guard !presentation.isPresented else { return }
                     shellVisible = false
                 }
             }
         }
-    }
-}
-
-/// 收起/展开过程中显示在 shell 底部的 mini player 快照。
-/// 不参与真实交互，只负责在最后交接给系统 tabViewBottomAccessory。
-private struct MiniPlayerSnapshotView: View {
-    @ObservedObject var player: PlayerEngine
-    let track: MusicTrack
-    let isCompact: Bool
-
-    var body: some View {
-        HStack(spacing: isCompact ? 8 : 10) {
-            TrackCover(
-                track: track,
-                size: isCompact ? 30 : 36,
-                cornerRadius: isCompact ? 7 : 8
-            )
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(track.name)
-                    .font(.system(size: isCompact ? 13 : 15, weight: .semibold))
-                    .lineLimit(1)
-                Text(track.singer)
-                    .font(.system(size: isCompact ? 11 : 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            // 与 MiniPlayerAccessoryView 保持完全一致的按钮组与紧凑态布局。
-            HStack(spacing: isCompact ? 2 : 4) {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: isCompact ? 16 : 17, weight: .semibold))
-                    .frame(width: isCompact ? 32 : 36, height: isCompact ? 32 : 36)
-                if !isCompact {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 36, height: 36)
-                }
-            }
-            .foregroundStyle(.primary)
-        }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial, in: Capsule())
     }
 }
 
