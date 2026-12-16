@@ -49,6 +49,12 @@ final class LXSourceRuntime: @unchecked Sendable {
 
     deinit {
         loadTimeout?.cancel()
+        if let continuation = loadContinuation {
+            loadContinuation = nil
+            continuation.resume(throwing: AppError.message("音源已释放"))
+        }
+        pendingRequests.values.forEach { $0.resume(throwing: AppError.message("音源已释放")) }
+        pendingPayloadRequests.values.forEach { $0.resume(throwing: AppError.message("音源已释放")) }
         requestTimeouts.values.forEach { $0.cancel() }
         urlTasks.values.forEach { $0.cancel() }
     }
@@ -354,11 +360,12 @@ final class LXSourceRuntime: @unchecked Sendable {
     // MARK: - Network
 
     private func performRequest(_ data: [String: Any]) {
-        guard let requestKey = data["requestKey"] as? String,
-              let urlString = data["url"] as? String,
+        guard let requestKey = data["requestKey"] as? String else { return }
+        guard let urlString = data["url"] as? String,
               let url = URL(string: urlString),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
+            finishRequest(requestKey, error: "请求地址无效", response: nil)
             return
         }
         let options = data["options"] as? [String: Any] ?? [:]

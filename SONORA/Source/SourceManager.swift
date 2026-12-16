@@ -211,13 +211,21 @@ final class SourceManager: ObservableObject {
     }
 
     private static func looksLikeSourceScript(_ text: String) -> Bool {
-        let prefix = String(text.prefix(4096))
-        return prefix.contains("@name") && (prefix.contains("/*") || prefix.contains("//"))
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/*"),
+              let end = trimmed.range(of: "*/") else { return false }
+        let header = String(trimmed[..<end.lowerBound])
+        return header.contains("@name")
     }
 
     func reload() async {
-        guard let stored else { return }
+        guard let stored, !isLoading else { return }
+        let sourceID = stored.id
         isLoading = true
+        defer {
+            isLoading = false
+            consumePendingUpdateAlert()
+        }
         errorMessage = nil
         info = nil
         runtime = nil
@@ -229,6 +237,7 @@ final class SourceManager: ObservableObject {
                 }
             }
             let info = try await runtime.load()
+            guard self.stored?.id == sourceID else { return }
             self.runtime = runtime
             self.info = info
             DebugLog.write("[SOURCE] loaded \(info.sources.keys.sorted())")
@@ -239,11 +248,10 @@ final class SourceManager: ObservableObject {
                 errorMessage = "音源没有声明任何可用平台"
             }
         } catch {
+            guard self.stored?.id == sourceID else { return }
             errorMessage = error.localizedDescription
             DebugLog.write("[SOURCE] error \(error.localizedDescription)")
         }
-        isLoading = false
-        consumePendingUpdateAlert()
     }
 
     func remove() {
@@ -358,13 +366,21 @@ enum ScriptStore {
         return fileName
     }
 
+    private static func safeName(_ name: String) -> String? {
+        let last = URL(fileURLWithPath: name).lastPathComponent
+        guard !last.isEmpty, last != ".", last != ".." else { return nil }
+        return last
+    }
+
     static func text(named name: String) throws -> String {
-        let url = directory.appendingPathComponent(name)
+        guard let safe = safeName(name) else { throw AppError.message("音源文件名无效") }
+        let url = directory.appendingPathComponent(safe)
         return try String(contentsOf: url, encoding: .utf8)
     }
 
     static func delete(named name: String) {
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        guard let safe = safeName(name) else { return }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(safe))
     }
 
     /// 清理除当前脚本外的历史文件，避免自动更新不断堆积

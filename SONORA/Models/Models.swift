@@ -628,7 +628,8 @@ final class DownloadManager: ObservableObject {
         }
 
         let fileExtension = Self.fileExtension(for: remoteURL, mimeType: nil)
-        let fileName = "\(track.id).\(fileExtension)"
+        let safeID = Self.safeFileComponent(track.id)
+        let fileName = "\(safeID).\(fileExtension)"
         let destination = directory.appendingPathComponent(fileName)
 
         var request = URLRequest(url: remoteURL)
@@ -661,7 +662,7 @@ final class DownloadManager: ObservableObject {
         }
         if let coverURL = coverSource {
             if let (data, _) = try? await URLSession.shared.data(from: coverURL), !data.isEmpty {
-                let name = "\(track.id).jpg"
+                let name = "\(safeID).jpg"
                 try? data.write(to: directory.appendingPathComponent(name), options: [.atomic])
                 coverFileName = name
             }
@@ -854,6 +855,13 @@ final class DownloadManager: ObservableObject {
         case .flac24bit: kbps = 2300
         }
         return Int64(Double(seconds) * kbps * 1000 / 8)
+    }
+
+    private static func safeFileComponent(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let cleaned = raw.components(separatedBy: invalid).joined(separator: "_")
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? UUID().uuidString : String(trimmed.prefix(120))
     }
 
     private static func fileExtension(for url: URL, mimeType: String?) -> String {
@@ -1595,7 +1603,11 @@ enum KeychainStore {
            let value = String(data: data, encoding: .utf8) {
             return value
         }
+        #if targetEnvironment(simulator)
         return UserDefaults.standard.string(forKey: fallbackKey(key))
+        #else
+        return nil
+        #endif
     }
 
     @discardableResult
@@ -1624,8 +1636,13 @@ enum KeychainStore {
             UserDefaults.standard.removeObject(forKey: fallbackKey(key))
             return true
         }
-        // 无签名模拟器可能返回 errSecMissingEntitlement；保证“记住密码”功能仍可用。
+        // 仅模拟器允许回退：无签名模拟器可能返回 errSecMissingEntitlement。
+        // 真机不把密码明文写入 UserDefaults，Keychain 失败时让用户重新输入。
+        #if targetEnvironment(simulator)
         UserDefaults.standard.set(value, forKey: fallbackKey(key))
+        #else
+        DebugLog.write("[KEYCHAIN] store failed")
+        #endif
         return false
     }
 }
@@ -1871,38 +1888,19 @@ final class LXSyncManager: ObservableObject {
         ]
     }
 
-    private func playlists(from data: [String: Any]) -> [UserPlaylist] {
-        guard let userList = data["userList"] as? [[String: Any]] else { return [] }
-        return userList.compactMap { item in
-            guard let name = item["name"] as? String, !name.isEmpty,
-                  let list = item["list"] as? [[String: Any]] else { return nil }
-            let id = stringValue(item["id"])
-            let updatedAt: Date
-            if let time = item["locationUpdateTime"] as? NSNumber {
-                updatedAt = Date(timeIntervalSince1970: time.doubleValue / 1000)
-            } else {
-                updatedAt = Date()
-            }
-            return UserPlaylist(
-                id: id.isEmpty ? UUID().uuidString : id,
-                name: name,
-                tracks: list.compactMap { SavedTrack(remote: $0) },
-                createdAt: updatedAt,
-                updatedAt: updatedAt
-            )
-        }
-    }
-
     private func applyRemote(_ data: [String: Any], store: PlaylistStore) {
         saveExtras(data["defaultList"], key: "lx.sync.defaultList")
         saveExtras(data["loveList"], key: "lx.sync.loveList")
         guard let userList = data["userList"] as? [[String: Any]] else { return }
         var playlists: [UserPlaylist] = []
+        var seenIDs = Set<String>()
         var restoredTracks = 0
         for item in userList {
             guard let name = item["name"] as? String, !name.isEmpty,
                   let list = item["list"] as? [[String: Any]] else { continue }
-            let id = stringValue(item["id"])
+            var id = stringValue(item["id"])
+            if id.isEmpty || seenIDs.contains(id) { id = UUID().uuidString }
+            seenIDs.insert(id)
             let updatedAt: Date
             if let time = item["locationUpdateTime"] as? NSNumber {
                 updatedAt = Date(timeIntervalSince1970: time.doubleValue / 1000)
