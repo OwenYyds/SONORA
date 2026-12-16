@@ -46,7 +46,7 @@ struct ReactiveBackgroundView: UIViewRepresentable {
 final class ReactiveBackgroundUIView: UIView {
     private let baseGradient = CAGradientLayer()
     private let imageLayer = CALayer()
-    private let blobLayers: [CAGradientLayer] = (0..<3).map { _ in CAGradientLayer() }
+    private let blobLayers: [CAGradientLayer] = (0..<4).map { _ in CAGradientLayer() }
     private let pulseLayer = CAGradientLayer()
     private var displayLink: CADisplayLink?
     private var displayLinkTarget: WeakDisplayLinkTarget?
@@ -55,7 +55,7 @@ final class ReactiveBackgroundUIView: UIView {
     private var currentImage: UIImage?
     private var lastTimestamp: CFTimeInterval = 0
     private var elapsed: CFTimeInterval = 0
-    private var smooth = AudioEnergyAnalyzer.Energy.zero
+    private var envelope = AudioEnergyAnalyzer.Energy.zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -74,10 +74,12 @@ final class ReactiveBackgroundUIView: UIView {
         imageLayer.masksToBounds = true
         layer.addSublayer(imageLayer)
 
+        // 4 个柔焦光斑分别对应 bass / lowMid / highMid / treble。
         let colors: [UIColor] = [
             UIColor(red: 1.00, green: 0.42, blue: 0.55, alpha: 1),
             UIColor(red: 0.36, green: 0.54, blue: 1.00, alpha: 1),
             UIColor(red: 0.68, green: 0.44, blue: 1.00, alpha: 1),
+            UIColor(red: 0.28, green: 0.78, blue: 0.82, alpha: 1),
         ]
         for (index, blob) in blobLayers.enumerated() {
             let color = colors[index % colors.count]
@@ -150,21 +152,27 @@ final class ReactiveBackgroundUIView: UIView {
         imageLayer.frame = bounds
         let width = bounds.width
         let height = bounds.height
-        let sizes: [CGFloat] = [width * 0.95, width * 0.85, width * 0.75]
+        let sizes: [CGFloat] = [width * 0.95, width * 0.85, width * 0.78, width * 0.62]
         let centers: [CGPoint] = [
-            CGPoint(x: width * 0.22, y: height * 0.22),
+            CGPoint(x: width * 0.24, y: height * 0.26),
             CGPoint(x: width * 0.80, y: height * 0.42),
-            CGPoint(x: width * 0.40, y: height * 0.78),
+            CGPoint(x: width * 0.42, y: height * 0.78),
+            CGPoint(x: width * 0.68, y: height * 0.14),
         ]
         for (index, blob) in blobLayers.enumerated() {
             let side = sizes[index]
             blob.bounds = CGRect(x: 0, y: 0, width: side, height: side)
             blob.position = centers[index]
         }
-        let pulseSide = max(width, height) * 1.15
+        let pulseSide = width * 1.25
         pulseLayer.bounds = CGRect(x: 0, y: 0, width: pulseSide, height: pulseSide)
         pulseLayer.position = CGPoint(x: width * 0.5, y: height * 0.42)
         CATransaction.commit()
+    }
+
+    private func follow(_ current: Float, _ target: Float, dt: Float, attack: Float, release: Float) -> Float {
+        let rate = target > current ? attack : release
+        return current + (target - current) * (1 - Float(exp(-Double(rate) * Double(dt))))
     }
 
     private func startDisplayLink() {
@@ -187,25 +195,25 @@ final class ReactiveBackgroundUIView: UIView {
         elapsed += dt
 
         let raw = energyProvider()
-        // 额外做一次轻量平滑，避免背景抖动。
-        let alpha: Float = 0.22
-        smooth.bass += (raw.bass - smooth.bass) * alpha
-        smooth.lowMid += (raw.lowMid - smooth.lowMid) * alpha
-        smooth.highMid += (raw.highMid - smooth.highMid) * alpha
-        smooth.treble += (raw.treble - smooth.treble) * alpha
-        smooth.overall += (raw.overall - smooth.overall) * alpha
+        let fdt = Float(dt)
+        // 快起慢落：起音快速跟鼓点，释放稍慢，避免颜色变化拖沓也避免闪烁。
+        envelope.bass = follow(envelope.bass, raw.bass, dt: fdt, attack: 28, release: 4.5)
+        envelope.lowMid = follow(envelope.lowMid, raw.lowMid, dt: fdt, attack: 24, release: 4.2)
+        envelope.highMid = follow(envelope.highMid, raw.highMid, dt: fdt, attack: 22, release: 3.8)
+        envelope.treble = follow(envelope.treble, raw.treble, dt: fdt, attack: 20, release: 3.4)
+        envelope.overall = follow(envelope.overall, raw.overall, dt: fdt, attack: 24, release: 4.0)
 
         let idle = Float(0.5 + 0.5 * sin(elapsed * 0.8))
-        let bass = max(smooth.bass, idle * 0.12)
-        let lowMid = max(smooth.lowMid, idle * 0.10)
-        let highMid = max(smooth.highMid, idle * 0.08)
-        let treble = max(smooth.treble, idle * 0.05)
-        let overall = max(smooth.overall, idle * 0.08)
+        let bass = max(envelope.bass, idle * 0.12)
+        let lowMid = max(envelope.lowMid, idle * 0.10)
+        let highMid = max(envelope.highMid, idle * 0.08)
+        let treble = max(envelope.treble, idle * 0.05)
+        let overall = max(envelope.overall, idle * 0.08)
 
         let width = bounds.width
         let height = bounds.height
-        let baseScale = 1.04 + CGFloat(bass * 0.08 + overall * 0.03)
-        let baseRotation = CGFloat(sin(elapsed * 0.12)) * 0.018
+        let baseScale = 1.02 + CGFloat(bass * 0.05 + overall * 0.02)
+        let baseRotation = CGFloat(sin(elapsed * 0.12)) * 0.012
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -215,34 +223,39 @@ final class ReactiveBackgroundUIView: UIView {
             CATransform3DMakeRotation(baseRotation, 0, 0, 1)
         )
 
-        let drift0 = CGPoint(x: sin(elapsed * 0.23) * width * 0.12, y: cos(elapsed * 0.19) * height * 0.08)
-        let drift1 = CGPoint(x: sin(elapsed * 0.17 + 1.3) * width * 0.14, y: cos(elapsed * 0.21 + 0.7) * height * 0.10)
-        let drift2 = CGPoint(x: sin(elapsed * 0.29 + 2.1) * width * 0.12, y: cos(elapsed * 0.16 + 1.7) * height * 0.09)
+        let drift0 = CGPoint(x: sin(elapsed * 0.23) * width * 0.10, y: cos(elapsed * 0.19) * height * 0.07)
+        let drift1 = CGPoint(x: sin(elapsed * 0.17 + 1.3) * width * 0.11, y: cos(elapsed * 0.21 + 0.7) * height * 0.08)
+        let drift2 = CGPoint(x: sin(elapsed * 0.29 + 2.1) * width * 0.10, y: cos(elapsed * 0.16 + 1.7) * height * 0.07)
+        let drift3 = CGPoint(x: sin(elapsed * 0.21 + 0.6) * width * 0.08, y: cos(elapsed * 0.25 + 2.4) * height * 0.06)
 
-        blobLayers[0].position = CGPoint(x: width * 0.22 + drift0.x, y: height * 0.22 + drift0.y)
+        blobLayers[0].position = CGPoint(x: width * 0.24 + drift0.x, y: height * 0.26 + drift0.y)
         blobLayers[1].position = CGPoint(x: width * 0.80 + drift1.x, y: height * 0.42 + drift1.y)
-        blobLayers[2].position = CGPoint(x: width * 0.40 + drift2.x, y: height * 0.78 + drift2.y)
+        blobLayers[2].position = CGPoint(x: width * 0.42 + drift2.x, y: height * 0.78 + drift2.y)
+        blobLayers[3].position = CGPoint(x: width * 0.68 + drift3.x, y: height * 0.14 + drift3.y)
 
-        let scale0 = 0.98 + CGFloat(bass * 0.78 + lowMid * 0.20)
-        let scale1 = 0.92 + CGFloat(lowMid * 0.68 + highMid * 0.28)
-        let scale2 = 0.88 + CGFloat(highMid * 0.60 + treble * 0.42)
+        let scale0 = 0.92 + CGFloat(bass * 0.42)
+        let scale1 = 0.88 + CGFloat(lowMid * 0.38)
+        let scale2 = 0.86 + CGFloat(highMid * 0.34 + treble * 0.08)
+        let scale3 = 0.82 + CGFloat(treble * 0.36)
 
         blobLayers[0].transform = CATransform3DMakeScale(scale0, scale0, 1)
         blobLayers[1].transform = CATransform3DMakeScale(scale1, scale1, 1)
         blobLayers[2].transform = CATransform3DMakeScale(scale2, scale2, 1)
+        blobLayers[3].transform = CATransform3DMakeScale(scale3, scale3, 1)
 
-        blobLayers[0].opacity = Float(0.34 + min(0.62, bass * 0.95))
-        blobLayers[1].opacity = Float(0.30 + min(0.60, lowMid * 0.90))
-        blobLayers[2].opacity = Float(0.26 + min(0.56, highMid * 0.78 + treble * 0.50))
+        blobLayers[0].opacity = Float(0.20 + min(0.55, bass * 0.60 + overall * 0.10))
+        blobLayers[1].opacity = Float(0.18 + min(0.52, lowMid * 0.58))
+        blobLayers[2].opacity = Float(0.18 + min(0.50, highMid * 0.54 + treble * 0.12))
+        blobLayers[3].opacity = Float(0.16 + min(0.46, treble * 0.52))
 
         let pulseDrift = CGPoint(
-            x: sin(elapsed * 0.42) * width * 0.06,
-            y: cos(elapsed * 0.37) * height * 0.05
+            x: sin(elapsed * 0.42) * width * 0.05,
+            y: cos(elapsed * 0.37) * height * 0.04
         )
         pulseLayer.position = CGPoint(x: width * 0.5 + pulseDrift.x, y: height * 0.42 + pulseDrift.y)
-        let pulseScale = 0.86 + CGFloat(overall * 0.80 + bass * 0.45)
+        let pulseScale = 0.86 + CGFloat(overall * 0.35 + bass * 0.20)
         pulseLayer.transform = CATransform3DMakeScale(pulseScale, pulseScale, 1)
-        pulseLayer.opacity = Float(0.10 + min(0.42, overall * 0.62 + bass * 0.36))
+        pulseLayer.opacity = Float(0.06 + min(0.34, overall * 0.22 + bass * 0.12))
 
         CATransaction.commit()
     }
