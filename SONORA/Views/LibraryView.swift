@@ -217,6 +217,12 @@ struct LibraryView: View {
                     .id("top")
 
                     NavigationLink {
+                        FavoritesView()
+                    } label: {
+                        rowLabel("star", Color.red, "收藏歌曲")
+                    }
+
+                    NavigationLink {
                         LibraryArtistsView(snapshot: snapshot)
                     } label: {
                         rowLabel("music.mic", Color(red: 0.95, green: 0.45, blue: 0.25), "歌手")
@@ -586,6 +592,83 @@ struct LibrarySongRow: View {
     private var subtitle: String {
         if item.track.albumName.isEmpty { return item.track.singer }
         return "\(item.track.singer) · \(item.track.albumName)"
+    }
+}
+
+// MARK: - 收藏歌曲
+
+struct FavoritesView: View {
+    @EnvironmentObject private var favorites: FavoriteStore
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @EnvironmentObject private var downloads: DownloadManager
+    @State private var query = ""
+
+    private var filtered: [SavedTrack] {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return favorites.tracks }
+        return favorites.tracks.filter { saved in
+            let track = saved.musicTrack
+            return LibrarySearch.matches(keyword, fields: [track.name, track.singer, track.albumName])
+        }
+    }
+
+    private func play(from items: [SavedTrack]) {
+        guard let first = items.first else { return }
+        coordinator.isShuffle = false
+        Task { await coordinator.play(track: first.musicTrack, queue: items.map(\.musicTrack)) }
+    }
+
+    private func shuffle(from items: [SavedTrack]) {
+        guard let random = items.randomElement() else { return }
+        coordinator.isShuffle = true
+        Task { await coordinator.play(track: random.musicTrack, queue: items.map(\.musicTrack)) }
+    }
+
+    var body: some View {
+        Group {
+            if favorites.tracks.isEmpty {
+                ContentUnavailableView("还没有收藏歌曲", systemImage: "star")
+            } else if filtered.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else {
+                List {
+                    Section {
+                        AMPlayShuffleBar(
+                            isEnabled: !filtered.isEmpty,
+                            onPlay: { play(from: filtered) },
+                            onShuffle: { shuffle(from: filtered) }
+                        )
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+
+                    ForEach(filtered) { saved in
+                        let track = saved.musicTrack
+                        LibrarySongRow(
+                            item: LibraryTrack(
+                                track: track,
+                                isDownloaded: downloads.isDownloaded(track),
+                                addedAt: saved.addedAt ?? Date()
+                            ),
+                            queue: filtered.map { $0.musicTrack }
+                        )
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                favorites.remove(saved.id)
+                            } label: {
+                                Label("取消收藏", systemImage: "star.slash")
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .scrollDismissesKeyboard(.immediately)
+            }
+        }
+        .navigationTitle("收藏歌曲")
+        .navigationBarTitleDisplayMode(.large)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索收藏歌曲")
     }
 }
 

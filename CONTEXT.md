@@ -187,6 +187,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 - `DownloadsView`：搜索、排序（`DownloadSortOption`）、多选删除、删除全部（确认框）、播放/分享/加入歌单
 - `DownloadManagerView`：正在下载（进度/排队/取消排队）+ 下载历史（失败可重试/清空）
 - `PlaylistDetailView`：2×2 拼贴封面、歌单名、随机 / 播放 / 下载（全部已下载显示 ✓）、右上角菜单（排序 `PlaylistSortOption` / 移除该播放列表）；搜索框在 List 首行
+- `FavoriteStore` + `FavoritesView`：播放页星标收藏（`FavoriteStore.toggle`，持久化到 `LXMusicFavorites/favorites.json`），媒体库「收藏歌曲」单独展示，支持搜索、播放、随机播放和左滑取消收藏
 - `SourcesView`：当前音源信息（支持平台/音质/状态）、操作（导入 .js / 重新加载 / 检查更新 / 移除音源）、通过链接导入/更换；已删除说明段落与 footer
 - `AddToPlaylistView`：sheet 选择/新建歌单
 - `NativeChrome.MiniPlayerAccessoryView`：`@Environment(\.tabViewBottomAccessoryPlacement)`，`isCompact = placement == .inline`；点击歌曲区域打开播放页；播放按钮在占位状态调用 `coordinator.resumeLastQueue()`

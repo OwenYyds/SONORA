@@ -150,6 +150,7 @@ struct PlayerView: View {
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var playlists: PlaylistStore
+    @EnvironmentObject private var favorites: FavoriteStore
     /// 下拉关闭的手势位移（@State：松手后保持位移，避免回弹到全屏再淡出造成闪烁）
     @State private var dragOffset: CGFloat = 0
     @State private var showQueue = false
@@ -394,6 +395,10 @@ struct PlayerView: View {
         .animation(.easeInOut(duration: 0.45), value: player.current?.id)
     }
 
+    private var currentIsFavorite: Bool {
+        player.current.map { favorites.isFavorite($0) } ?? false
+    }
+
     // MARK: - 顶部：小封面 + 标题 + 收藏 + 更多
 
     private var header: some View {
@@ -414,16 +419,20 @@ struct PlayerView: View {
             Spacer(minLength: 8)
 
             Button {
-                trackForPlaylist = player.current
+                guard let track = player.current else { return }
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    favorites.toggle(track)
+                }
             } label: {
-                Image(systemName: "star")
+                Image(systemName: currentIsFavorite ? "star.fill" : "star")
                     .font(.system(size: 19))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(currentIsFavorite ? Color.red : Color.primary)
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(player.current == nil)
+            .accessibilityLabel(currentIsFavorite ? "取消收藏" : "收藏歌曲")
 
             Menu {
                 Button {

@@ -1134,6 +1134,56 @@ final class PlaylistStore: ObservableObject {
     }
 }
 
+// MARK: - Favorite songs
+
+/// 播放页星标收藏的歌曲；与自定义歌单分开持久化，只由播放页星标按钮写入。
+@MainActor
+final class FavoriteStore: ObservableObject {
+    @Published private(set) var tracks: [SavedTrack] = []
+
+    private let directory: URL
+    private let fileURL: URL
+    private let fileManager = FileManager.default
+
+    init() {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        directory = base.appendingPathComponent("LXMusicFavorites", isDirectory: true)
+        fileURL = directory.appendingPathComponent("favorites.json")
+        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode([SavedTrack].self, from: data) {
+            tracks = decoded
+        }
+    }
+
+    func isFavorite(_ track: MusicTrack) -> Bool {
+        tracks.contains { sameSong($0, track: track) }
+    }
+
+    func toggle(_ track: MusicTrack) {
+        if let index = tracks.firstIndex(where: { sameSong($0, track: track) }) {
+            tracks.remove(at: index)
+        } else {
+            tracks.insert(SavedTrack(track: track), at: 0)
+        }
+        save()
+    }
+
+    func remove(_ id: String) {
+        tracks.removeAll { $0.id == id }
+        save()
+    }
+
+    private func sameSong(_ saved: SavedTrack, track: MusicTrack) -> Bool {
+        saved.id == track.id || (saved.platform == track.platform && saved.songmid == track.songmid)
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(tracks) else { return }
+        try? data.write(to: fileURL, options: [.atomic])
+    }
+}
+
 // MARK: - LX sync server (v4, playlists)
 
 private struct LXSyncKeyInfo: Codable {
