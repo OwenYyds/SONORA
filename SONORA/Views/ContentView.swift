@@ -305,6 +305,7 @@ private struct PlayerOverlayShell: View {
 
     @State private var shellVisible = false
     @State private var shellExpanded = false
+    @State private var snapshotVisible = false
 
     private let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
 
@@ -375,13 +376,8 @@ private struct PlayerOverlayShell: View {
                 )
                     .frame(width: snapshotSize.width, height: snapshotSize.height)
                     .position(x: snapshotCenter.x, y: snapshotCenter.y)
-                    .opacity(shellExpanded ? 0 : 1)
-                    .animation(
-                        shellExpanded
-                            ? .easeIn(duration: 0.10)
-                            : .easeOut(duration: 0.12).delay(0.42),
-                        value: shellExpanded
-                    )
+                    .opacity(snapshotVisible ? 1 : 0)
+                    .animation(.easeOut(duration: 0.12), value: snapshotVisible)
             }
         }
         .frame(width: shellFrame.width, height: shellFrame.height)
@@ -393,11 +389,13 @@ private struct PlayerOverlayShell: View {
         .onAppear {
             shellVisible = presentation.isPresented
             shellExpanded = presentation.isPresented
+            snapshotVisible = false
             presentation.hidesMiniPlayer = presentation.isPresented
         }
         .onChange(of: presentation.isPresented) { _, presented in
             if presented {
                 // 真实 mini player 先隐藏，shell 内的快照接替它，避免两层重叠。
+                snapshotVisible = false
                 presentation.hidesMiniPlayer = true
                 shellVisible = true
                 // 先让 shell 在 mini player 位置出现一帧，再展开，避免直接跳到全屏。
@@ -407,12 +405,18 @@ private struct PlayerOverlayShell: View {
             } else {
                 presentation.hidesMiniPlayer = true
                 withAnimation(spring) { shellExpanded = false }
+                withAnimation(.easeOut(duration: 0.12).delay(0.42)) {
+                    snapshotVisible = true
+                }
                 Task {
-                    try? await Task.sleep(nanoseconds: 560_000_000)
+                    // 先让真实 mini player 接管，再撤掉 shell，避免最后时刻快照盖在真实配件上。
+                    try? await Task.sleep(nanoseconds: 500_000_000)
                     guard !presentation.isPresented else { return }
-                    // shell 与真实 mini player 同一帧交接，避免收尾重叠/闪动。
-                    shellVisible = false
+                    snapshotVisible = false
                     presentation.hidesMiniPlayer = false
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    guard !presentation.isPresented else { return }
+                    shellVisible = false
                 }
             }
         }
