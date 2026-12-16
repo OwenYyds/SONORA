@@ -646,6 +646,29 @@ struct SettingsView: View {
                 }
             }
             .background(KeyboardDismissSheetBridge())
+            .confirmationDialog(
+                "本地与云端歌单不一致",
+                isPresented: Binding(
+                    get: { sync.pendingConflict != nil },
+                    set: { presented in
+                        if !presented { sync.cancelConflict() }
+                    }
+                ),
+                titleVisibility: .visible,
+                presenting: sync.pendingConflict
+            ) { _ in
+                Button("覆盖云端（以本地为最新）", role: .destructive) {
+                    Task { await sync.resolveConflict(.useLocal, store: playlists) }
+                }
+                Button("覆盖本地（以云端为最新）", role: .destructive) {
+                    Task { await sync.resolveConflict(.useRemote, store: playlists) }
+                }
+                Button("取消", role: .cancel) {
+                    sync.cancelConflict()
+                }
+            } message: { conflict in
+                Text("本机：\(conflict.localPlaylists) 个歌单、\(conflict.localTracks) 首歌曲\n云端：\(conflict.remotePlaylists) 个歌单、\(conflict.remoteTracks) 首歌曲\n请选择以哪一方为准。")
+            }
             .task {
                 refreshCacheSize()
                 #if DEBUG

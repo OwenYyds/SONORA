@@ -1532,6 +1532,18 @@ private final class LXSyncClient {
     }
 }
 
+enum SyncConflictChoice {
+    case useLocal
+    case useRemote
+}
+
+struct SyncConflict: Equatable {
+    let localPlaylists: Int
+    let localTracks: Int
+    let remotePlaylists: Int
+    let remoteTracks: Int
+}
+
 @MainActor
 final class LXSyncManager: ObservableObject {
     @Published var serverURL: String {
@@ -1541,6 +1553,9 @@ final class LXSyncManager: ObservableObject {
     @Published var status = ""
     @Published var errorMessage: String?
     @Published private(set) var isSyncing = false
+    @Published private(set) var pendingConflict: SyncConflict?
+    private var pendingRemoteData: [String: Any]?
+    private var pendingLocalData: [String: Any]?
 
     init() {
         serverURL = UserDefaults.standard.string(forKey: "lx.sync.serverURL") ?? ""
@@ -1554,8 +1569,8 @@ final class LXSyncManager: ObservableObject {
         await sync(store: store, mode: .push)
     }
 
-    /// 一键同步：交给 LX 服务端执行 merge_remote_local 合并（当前客户端优先），
-    /// 与 LX Music Desktop 的客户端/服务端协议保持一致。
+    /// 一键同步：先只读拉取云端数据并与本机比较；一致则直接结束，
+    /// 不一致则交给用户选择“覆盖云端”或“覆盖本地”，选择后再执行对应同步。
     func startSync(store: PlaylistStore) async {
         guard !isSyncing else { return }
         guard !password.isEmpty else {
@@ -1566,27 +1581,111 @@ final class LXSyncManager: ObservableObject {
         status = "连接同步服务器…"
         defer { isSyncing = false }
         do {
-            let client = try LXSyncClient(
+            let localData = localListData(store: store)
+            let pullClient = try LXSyncClient(
                 serverURL: serverURL,
                 password: password,
-                mode: .merge,
-                localData: localListData(store: store)
+                mode: .pull,
+                localData: localData
             )
-            let remote = try await client.run()
+            let remote = try await pullClient.run()
 
-            if let remote {
+            if store.playlists.isEmpty {
+                if let remote {
+                    applyRemote(remote, store: store)
+                    status = "已从云端同步歌单（\(store.playlists.count) 个）"
+                } else {
+                    status = "云端没有歌单数据，本机保持为空"
+                }
+                return
+            }
+
+            guard let remote else {
+                status = "云端没有歌单数据，已上传本机歌单（\(store.playlists.count) 个）"
+                return
+            }
+
+            if isSameListData(localData, remote) {
+                status = "本地与云端一致，无需同步"
+                return
+            }
+
+            let localTracks = store.playlists.reduce(0) { $0 + $1.tracks.count }
+            let remoteCounts = counts(from: remote)
+            pendingLocalData = localData
+            pendingRemoteData = remote
+            pendingConflict = SyncConflict(
+                localPlaylists: store.playlists.count,
+                localTracks: localTracks,
+                remotePlaylists: remoteCounts.playlists,
+                remoteTracks: remoteCounts.tracks
+            )
+            status = "检测到本地与云端不一致，请选择同步方式"
+        } catch {
+            status = ""
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// 处理同步冲突：useLocal 覆盖云端，useRemote 覆盖本地。
+    func resolveConflict(_ choice: SyncConflictChoice, store: PlaylistStore) async {
+        guard !isSyncing else { return }
+        guard let remote = pendingRemoteData else {
+            pendingConflict = nil
+            return
+        }
+        let localData = pendingLocalData ?? localListData(store: store)
+        pendingConflict = nil
+        pendingRemoteData = nil
+        pendingLocalData = nil
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            switch choice {
+            case .useLocal:
+                status = "正在用本机歌单覆盖云端…"
+                let pushClient = try LXSyncClient(
+                    serverURL: serverURL,
+                    password: password,
+                    mode: .push,
+                    localData: localData
+                )
+                _ = try await pushClient.run()
+                status = "已用本机歌单覆盖云端（\(store.playlists.count) 个）"
+            case .useRemote:
+                status = "正在用云端歌单覆盖本机…"
                 applyRemote(remote, store: store)
-                status = "已同步歌单（\(store.playlists.count) 个）"
-                DebugLog.write("[SYNC] merged playlists=\(store.playlists.count)")
-            } else if store.playlists.isEmpty {
-                status = "服务器没有歌单数据，本机保持为空"
-            } else {
-                status = "已上传本机歌单（\(store.playlists.count) 个）"
+                status = "已用云端歌单覆盖本机（\(store.playlists.count) 个）"
             }
         } catch {
             status = ""
             errorMessage = error.localizedDescription
         }
+    }
+
+    func cancelConflict() {
+        pendingConflict = nil
+        pendingRemoteData = nil
+        pendingLocalData = nil
+        if !isSyncing { status = "已取消同步" }
+    }
+
+    private func isSameListData(_ lhs: [String: Any], _ rhs: [String: Any]) -> Bool {
+        canonicalJSON(lhs) == canonicalJSON(rhs)
+    }
+
+    private func counts(from data: [String: Any]) -> (playlists: Int, tracks: Int) {
+        let userList = data["userList"] as? [[String: Any]] ?? []
+        let tracks = userList.reduce(0) { total, item in
+            total + ((item["list"] as? [[String: Any]])?.count ?? 0)
+        }
+        return (userList.count, tracks)
+    }
+
+    private func canonicalJSON(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
     }
 
     func dismissError() { errorMessage = nil }

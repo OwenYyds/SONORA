@@ -305,7 +305,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 
 ### 同步（LX Music 协议 v4）
 
-`LXSyncManager.startSync(store:)`：与 LX Music Desktop 协议对齐——AES-128-ECB 认证 + RSA-OAEP(SHA1) 握手，WebSocket 使用 message2call；`getEnabledFeatures` 返回 `list: { skipSnapshot: false }`；一键同步使用 `merge_remote_local`，由服务端合并本机/远端歌单（本机优先、按歌曲 ID 去重）并把合并结果回传客户端；超过 1KB 的消息按 LX `encodeData` 约定 gzip + `cg_` 前缀传输。`pull`/`push` 仍保留，分别映射 `overwrite_local_remote_full` / `overwrite_remote_local_full`。
+`LXSyncManager.startSync(store:)`：与 LX Music Desktop 协议对齐——AES-128-ECB 认证 + RSA-OAEP(SHA1) 握手，WebSocket 使用 message2call；`getEnabledFeatures` 返回 `list: { skipSnapshot: false }`；一键同步先用 `overwrite_local_remote_full` 只读拉取云端，与本机 canonical JSON 比较；一致则结束，不一致则弹出 `SyncConflict` 选择「覆盖云端（以本地为最新，push）」或「覆盖本地（以云端为最新，applyRemote）」；超过 1KB 的消息按 LX `encodeData` 约定 gzip + `cg_` 前缀传输。
 
 ### 全局提示 `Tips`
 
