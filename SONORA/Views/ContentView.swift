@@ -646,7 +646,7 @@ struct SettingsView: View {
                 }
             }
             .background(KeyboardDismissSheetBridge())
-            .confirmationDialog(
+            .alert(
                 "本地与云端歌单不一致",
                 isPresented: Binding(
                     get: { sync.pendingConflict != nil },
@@ -654,7 +654,6 @@ struct SettingsView: View {
                         if !presented { sync.cancelConflict() }
                     }
                 ),
-                titleVisibility: .visible,
                 presenting: sync.pendingConflict
             ) { _ in
                 Button("覆盖云端（以本地为最新）", role: .destructive) {

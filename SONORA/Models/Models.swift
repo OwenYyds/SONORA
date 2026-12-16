@@ -1681,6 +1681,9 @@ final class LXSyncManager: ObservableObject {
             errorMessage = "请填写同步服务器密码"
             return
         }
+        pendingConflict = nil
+        pendingRemoteData = nil
+        pendingLocalData = nil
         isSyncing = true
         status = "连接同步服务器…"
         defer { isSyncing = false }
@@ -1694,18 +1697,12 @@ final class LXSyncManager: ObservableObject {
             )
             let remote = try await pullClient.run()
 
-            if store.playlists.isEmpty {
-                if let remote {
-                    applyRemote(remote, store: store)
-                    status = "已从云端同步歌单（\(store.playlists.count) 个）"
-                } else {
-                    status = "云端没有歌单数据，本机保持为空"
-                }
-                return
-            }
-
             guard let remote else {
-                status = "云端没有歌单数据，已上传本机歌单（\(store.playlists.count) 个）"
+                if store.playlists.isEmpty {
+                    status = "云端没有歌单数据，本机保持为空"
+                } else {
+                    status = "云端没有歌单数据，已上传本机歌单（\(store.playlists.count) 个）"
+                }
                 return
             }
 
