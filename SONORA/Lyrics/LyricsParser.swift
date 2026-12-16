@@ -25,6 +25,7 @@ enum LyricsParser {
         let lyric = lyric.trimmingCharacters(in: .whitespacesAndNewlines)
         let wordLyric = (wordLyric ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let translation = (translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let validDuration = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
 
         var rawLines: [RawLine] = []
         var source = "lrc"
@@ -59,6 +60,14 @@ enum LyricsParser {
 
         guard !rawLines.isEmpty else { return nil }
 
+        rawLines = rawLines.compactMap { raw in
+            guard raw.start.isFinite, raw.start >= 0 else { return nil }
+            var copy = raw
+            if let end = copy.end, !end.isFinite || end <= copy.start {
+                copy.end = nil
+            }
+            return copy
+        }
         rawLines.sort { $0.start < $1.start }
         rawLines = rawLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -88,12 +97,12 @@ enum LyricsParser {
                 }
             } else {
                 // 最后一句不要无限拉到歌曲结束。
-                lineEnd = min(duration ?? estimatedEnd, estimatedEnd)
+                lineEnd = min(validDuration ?? estimatedEnd, estimatedEnd)
             }
             if let nextStart, nextStart > raw.start {
                 lineEnd = min(lineEnd, nextStart)
             }
-            if lineEnd <= raw.start {
+            if !lineEnd.isFinite || lineEnd <= raw.start {
                 lineEnd = max(raw.start + 0.5, nextStart ?? estimatedEnd)
             }
 
@@ -114,6 +123,7 @@ enum LyricsParser {
                     )
                 }
             }
+            words = sanitizeWords(words, lineStart: raw.start, lineEnd: lineEnd)
 
             let text = raw.text.isEmpty ? words.map(\.text).joined() : raw.text
             let translationText = raw.translation ?? nearestTranslation(for: raw.start, in: translations)
@@ -447,6 +457,24 @@ enum LyricsParser {
             }
         }
         return best?.text
+    }
+
+    /// 保证逐词时间非负、有限、单调，并落在所属行区间内；异常数据回退到前一个词起点。
+    private static func sanitizeWords(_ words: [LyricWord], lineStart: Double, lineEnd: Double) -> [LyricWord] {
+        let safeEnd = max(lineEnd, lineStart + 0.02)
+        var result: [LyricWord] = []
+        result.reserveCapacity(words.count)
+        var cursor = lineStart
+        for word in words {
+            guard !word.text.isEmpty else { continue }
+            let rawStart = word.start.isFinite ? word.start : cursor
+            let start = min(max(rawStart, cursor), safeEnd)
+            let rawEnd = word.end.isFinite ? word.end : start + 0.02
+            let end = min(max(rawEnd, start + 0.02), safeEnd)
+            result.append(LyricWord(text: word.text, start: start, end: end, isEstimated: word.isEstimated))
+            cursor = start
+        }
+        return result
     }
 
     private static func estimateWords(text: String, start: Double, end: Double) -> [LyricWord] {
