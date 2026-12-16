@@ -58,7 +58,7 @@
 
 ```
 SONORA/
-├── App/SONORAApp.swift          # @main，创建并注入 5 个 EnvironmentObject；启动时加载音源 + 自动更新检查
+├── App/SONORAApp.swift          # @main，创建并注入 5 个 EnvironmentObject；启动时加载音源
 ├── Models/Models.swift          # 核心模型 + 多个全局管理器（见下）
 ├── Player/PlayerEngine.swift    # PlayerEngine（AVPlayer 封装）+ PlaybackCoordinator（队列/模式/兜底）+ RepeatMode
 ├── Lyrics/
@@ -68,7 +68,7 @@ SONORA/
 │   ├── LyricsController.swift   # 歌词加载状态（不承载高频播放时间）
 │   └── KaraokeLyricsView.swift  # UIKit + Core Animation 歌词视图与逐字扫光
 ├── Search/SearchService.swift   # 搜索/排行榜/歌单/歌手/歌手热歌 + CoverService + ChartService + ChartBoard
-├── Source/SourceManager.swift   # 音源导入/持久化/自动更新/musicURL
+├── Source/SourceManager.swift   # 音源导入/持久化/脚本自更新/musicURL
 ├── Source/LXSourceRuntime.swift # JavaScriptCore 宿主与原生桥（request/md5/aes/rsa/timer）
 ├── Views/
 │   ├── ContentView.swift        # 根 TabView、PlayerPresentationModel、PlayerOverlayHost、设置页、下载页、歌单页、排行榜页
@@ -190,7 +190,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 - `DownloadManagerView`：正在下载（进度/排队/取消排队）+ 下载历史（失败可重试/清空）
 - `PlaylistDetailView`：2×2 拼贴封面、歌单名、随机 / 播放 / 下载（全部已下载显示 ✓）、右上角菜单（排序 `PlaylistSortOption` / 移除该播放列表）；搜索框在 List 首行
 - `FavoriteStore` + `FavoritesView`：播放页星标收藏（`FavoriteStore.toggle`，持久化到 `LXMusicFavorites/favorites.json`），媒体库「收藏歌曲」单独展示，支持搜索、播放、随机播放和左滑取消收藏
-- `SourcesView`：当前音源信息（支持平台/音质/状态）、操作（导入 .js / 重新加载 / 检查更新 / 移除音源）、通过链接导入/更换；已删除说明段落与 footer
+- `SourcesView`：当前音源信息（支持平台/音质/状态）、操作（导入 .js / 重新加载 / 移除音源）、通过链接导入/更换；已删除说明段落与 footer
 - `AddToPlaylistView`：sheet 选择/新建歌单
 - `NativeChrome.MiniPlayerAccessoryView`：`@Environment(\.tabViewBottomAccessoryPlacement)`，`isCompact = placement == .inline`；点击歌曲区域打开播放页；播放按钮在占位状态调用 `coordinator.resumeLastQueue()`
 - `BottomChrome.swift`：`BottomChromeModel`（`selectedTab`、`showPlayer`、`rootTokens`、`scrollTopToken`、`select(_:)`、`rootToken(for:)`）仍被 `ContentView`/`SearchView`/`LibraryView` 等引用；`BottomChrome` / `MiniPlayerPill` 已不使用但保留编译
@@ -295,7 +295,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 ### 音源
 
 - 导入：本地 `.js` 文件或 http(s) 链接（`LX_AUTO_SOURCE_URL`）；`SourceManager.importScript` 存 `ScriptStore`，`LXSourceRuntime` 在 JSC 中执行，解析 `inited` 得 `sources[platform] = {name, type, actions, qualitys}`
-- 自动更新：`checkUpdateOnLaunch()`（仅链接导入），内容变化才替换；`SourcesView` 可手动「检查更新」
+- 脚本自更新：`LXSourceRuntime` 转发脚本的 `lx.send('updateAlert', { log, updateUrl })` → `SourceManager` 显示「检测到音源更新」→ 下载 `updateUrl`（失败回退 `stored.remoteURL`）并校验 `@name` 脚本头 → 自动安装重载 → 显示「音源已更新」；不再在启动时抓取 `remoteURL` 比较，也没有手动「检查更新」按钮
 - 调用 `lx.request` 时注入 LX 官方 preload（`LXUserAPI.js`），支持 `musicUrl` / `lyric` / 搜索类 action
 - `SourceManager.musicURL(for:quality:)` 有 `MusicURLCache`；换音源/移除时清空 `MusicURLCache`
 

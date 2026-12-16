@@ -82,7 +82,7 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 - 导入 LX 自定义音源：本地 `.js` 文件 或 http(s) 链接
 - 更换音源、移除音源，解析 `inited` 显示支持的平台与音质
 - JavaScriptCore 沙箱 + 原生桥：`lx.request` / MD5 / AES / RSA / 定时器
-- **自动更新**（仅链接导入可用）：每次打开 App 用原链接重新拉取，内容有变化才替换并重新加载
+- **音源自更新**：由音源脚本通过 LX `updateAlert` 主动上报更新；App 自动下载更新地址并替换脚本，依次提示「检测到音源更新」「音源正在更新」「音源已更新」，无需手动确认
 - 同一时间只有一个当前音源；脚本只存在 App 容器，不写入工程
 
 ### 搜索
@@ -214,7 +214,6 @@ xcodebuild -project SONORA.xcodeproj -scheme SONORA \
 ## 使用流程
 
 1. 打开 **设置 → 音源**，用链接或本地 `.js` 导入 LX 音源
-   - 导入后可在设置里打开 **自动更新音源**
 2. 回到 **搜索**，输入关键词，切换单曲 / 歌单 / 歌手
 3. 点歌曲直接播放；点「⋯」可下载、加入歌单
 4. 播放页点底部「列表」查看待播清单，用顶部两个开关控制随机 / 循环
@@ -229,11 +228,11 @@ SONORA/
 ├── SONORA.xcodeproj
 ├── SONORA/
 │   ├── App/
-│   │   └── SONORAApp.swift             # 入口、环境对象注入、启动时检查音源更新
+│   │   └── SONORAApp.swift             # 入口、环境对象注入、启动时加载音源
 │   ├── Models/
 │   │   └── Models.swift                # 数据模型、歌单存储、下载管理、LX 同步、各类缓存
 │   ├── Source/
-│   │   ├── SourceManager.swift         # 音源导入/替换/移除、自动更新、脚本存储
+│   │   ├── SourceManager.swift         # 音源导入/替换/移除、脚本自更新、脚本存储
 │   │   └── LXSourceRuntime.swift       # JavaScriptCore 宿主与原生桥
 │   ├── Search/
 │   │   └── SearchService.swift         # 多平台搜索、聚合排序、排行榜、歌单/歌手搜索
@@ -313,9 +312,9 @@ App 会按 `酷狗 → 酷我 → QQ → 网易云 → 咪咕` 顺序自动降�
 </details>
 
 <details>
-<summary><b>自动更新音源没有生效？</b></summary>
+<summary><b>音源自动更新没有生效？</b></summary>
 
-自动更新只对「链接导入」的音源有效；本地 `.js` 导入的不会更新。另外只有远程内容与本地不一致时才会替换，内容没变不会有任何动作。
+自动更新由音源脚本自身通过 LX `updateAlert` 上报，App 不再在启动时主动拉取导入链接。只有脚本发现新版本并上报更新地址时才会自动替换，并依次提示「检测到音源更新」「音源正在更新」「音源已更新」。
 </details>
 
 <details>

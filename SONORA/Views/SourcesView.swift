@@ -63,24 +63,6 @@ struct SourcesView: View {
                         }
                         .disabled(sources.isLoading)
 
-                        Button {
-                            Task {
-                                switch await sources.checkUpdateOnLaunch() {
-                                case .updated:
-                                    TipCenter.shared.show("音源已更新到最新版本", symbol: "arrow.triangle.2.circlepath", tint: .green)
-                                case .upToDate:
-                                    TipCenter.shared.show("当前已是最新版本", symbol: "checkmark.circle.fill", tint: .green)
-                                case .failed(let message):
-                                    TipCenter.shared.error("检查更新失败：\(message)")
-                                case .skipped:
-                                    TipCenter.shared.error("当前音源不是通过链接导入的，无法检查更新")
-                                }
-                            }
-                        } label: {
-                            Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(sources.isLoading || !sources.canAutoUpdate)
-
                         Button(role: .destructive) {
                             TipCenter.shared.confirm("移除后需要重新导入音源才能播放，确定移除？", confirmTitle: "移除") {
                                 sources.remove()

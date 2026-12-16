@@ -8,6 +8,8 @@ final class SourceManager: ObservableObject {
     @Published var errorMessage: String?
 
     private var runtime: LXSourceRuntime?
+    private var pendingUpdateAlert: LXSourceUpdateAlert?
+    private var isUpdatingSource = false
     private let storageKey = "lxmusic.storedSource"
 
     init() {
@@ -106,50 +108,111 @@ final class SourceManager: ObservableObject {
         await reload()
     }
 
-    // MARK: - 自动更新
+    // MARK: - 音源脚本自更新
 
-    var canAutoUpdate: Bool { stored?.remoteURL != nil }
-
-    /// 音源更新结果，用于给用户一个明确的 tips
-    enum UpdateResult {
-        case skipped            // 没有链接来源，无法更新
-        case upToDate
-        case updated
-        case failed(String)
+    /// 脚本通过 LX `lx.send('updateAlert', ...)` 主动上报更新；不依赖 App 启动时抓取 remoteURL。
+    private func receiveUpdateAlert(_ alert: LXSourceUpdateAlert) {
+        guard !isUpdatingSource else { return }
+        if isLoading {
+            pendingUpdateAlert = alert
+            return
+        }
+        handleUpdateAlert(alert)
     }
 
-    /// 每次启动检查：用音源地址重新下载脚本，内容有变化就替换并重新加载
-    @discardableResult
-    func checkUpdateOnLaunch() async -> UpdateResult {
-        guard let stored,
-              let remote = stored.remoteURL,
-              let url = URL(string: remote) else { return .skipped }
-        do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 20
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                DebugLog.write("[SOURCE] update skipped http=\(code)")
-                return .failed("音源更新检查失败（HTTP \(code)）")
-            }
-            guard let newText = String(data: data, encoding: .utf8), !newText.isEmpty else {
-                return .failed("音源更新内容为空")
-            }
-            let currentText = (try? ScriptStore.text(named: stored.fileName)) ?? ""
-            guard newText != currentText else {
-                DebugLog.write("[SOURCE] update checked, already latest")
-                return .upToDate
-            }
-            let name = url.lastPathComponent.isEmpty ? "remote.js" : url.lastPathComponent
-            try await install(data: data, suggestedName: name, remoteURL: remote)
-            DebugLog.write("[SOURCE] updated from remote")
-            return .updated
-        } catch {
-            DebugLog.write("[SOURCE] update failed \(error.localizedDescription)")
-            return .failed(error.localizedDescription)
+    private func consumePendingUpdateAlert() {
+        guard let alert = pendingUpdateAlert else { return }
+        pendingUpdateAlert = nil
+        guard !isUpdatingSource else { return }
+        handleUpdateAlert(alert)
+    }
+
+    private func handleUpdateAlert(_ alert: LXSourceUpdateAlert) {
+        guard !isUpdatingSource else { return }
+        isUpdatingSource = true
+        Task { @MainActor in
+            await performScriptUpdate(alert)
+            self.isUpdatingSource = false
         }
+    }
+
+    private func performScriptUpdate(_ alert: LXSourceUpdateAlert) async {
+        guard let stored else { return }
+        DebugLog.write("[SOURCE] update alert name=\(stored.name) url=\(alert.updateUrl ?? "-") log=\(alert.log)")
+        TipCenter.shared.show("检测到音源更新", symbol: "arrow.triangle.2.circlepath", tint: .blue)
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        TipCenter.shared.show("音源正在更新", symbol: "arrow.down.circle", tint: .orange)
+
+        do {
+            let (data, downloadURL) = try await downloadUpdateScript(alert: alert, stored: stored)
+            let suggestedName = downloadURL.lastPathComponent.isEmpty ? "remote.js" : downloadURL.lastPathComponent
+            let remoteURL = stored.remoteURL ?? downloadURL.absoluteString
+            try await install(data: data, suggestedName: suggestedName, remoteURL: remoteURL)
+            TipCenter.shared.show("音源已更新", symbol: "checkmark.circle.fill", tint: .green)
+            DebugLog.write("[SOURCE] script updated from \(downloadURL.absoluteString)")
+        } catch {
+            TipCenter.shared.error("音源更新失败：\(error.localizedDescription)")
+            DebugLog.write("[SOURCE] script update failed \(error.localizedDescription)")
+        }
+    }
+
+    private func downloadUpdateScript(
+        alert: LXSourceUpdateAlert,
+        stored: StoredSource
+    ) async throws -> (Data, URL) {
+        var candidates: [URL] = []
+        if let raw = alert.updateUrl, let url = URL(string: raw), isHTTPURL(url) {
+            candidates.append(url)
+        }
+        if let raw = stored.remoteURL, let url = URL(string: raw), isHTTPURL(url),
+           !candidates.contains(url) {
+            candidates.append(url)
+        }
+        guard !candidates.isEmpty else {
+            throw AppError.message("音源没有提供可下载的更新地址")
+        }
+
+        var lastError: Error?
+        for url in candidates {
+            do {
+                let data = try await fetchSourceScript(url)
+                return (data, url)
+            } catch {
+                lastError = error
+                DebugLog.write("[SOURCE] update candidate failed \(url.absoluteString): \(error.localizedDescription)")
+            }
+        }
+        throw lastError ?? AppError.message("音源更新失败")
+    }
+
+    private func fetchSourceScript(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw AppError.message("音源更新请求失败（HTTP \(code)）")
+        }
+        guard data.count <= 2_000_000,
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
+            throw AppError.message("音源更新内容为空或不是 UTF-8 文本")
+        }
+        guard Self.looksLikeSourceScript(text) else {
+            throw AppError.message("更新地址不是有效的音源脚本")
+        }
+        return data
+    }
+
+    private func isHTTPURL(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased()
+        return scheme == "http" || scheme == "https"
+    }
+
+    private static func looksLikeSourceScript(_ text: String) -> Bool {
+        let prefix = String(text.prefix(4096))
+        return prefix.contains("@name") && (prefix.contains("/*") || prefix.contains("//"))
     }
 
     func reload() async {
@@ -160,7 +223,11 @@ final class SourceManager: ObservableObject {
         runtime = nil
         do {
             let text = try ScriptStore.text(named: stored.fileName)
-            let runtime = LXSourceRuntime(stored: stored, scriptText: text)
+            let runtime = LXSourceRuntime(stored: stored, scriptText: text) { [weak self] alert in
+                Task { @MainActor in
+                    self?.receiveUpdateAlert(alert)
+                }
+            }
             let info = try await runtime.load()
             self.runtime = runtime
             self.info = info
@@ -176,6 +243,7 @@ final class SourceManager: ObservableObject {
             DebugLog.write("[SOURCE] error \(error.localizedDescription)")
         }
         isLoading = false
+        consumePendingUpdateAlert()
     }
 
     func remove() {

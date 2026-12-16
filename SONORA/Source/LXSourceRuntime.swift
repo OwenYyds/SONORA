@@ -6,6 +6,12 @@ import Security
 import CommonCrypto
 #endif
 
+/// 音源脚本主动上报的更新提示（LX `lx.send('updateAlert', ...)`）。
+struct LXSourceUpdateAlert {
+    let log: String
+    let updateUrl: String?
+}
+
 /// 运行 LX 自定义音源（User API v2）的 JavaScriptCore 宿主。
 /// 只暴露官方 preload 需要的网络、加密、定时器桥；不向脚本暴露文件/进程能力。
 final class LXSourceRuntime: @unchecked Sendable {
@@ -14,6 +20,7 @@ final class LXSourceRuntime: @unchecked Sendable {
     private let scriptText: String
     private let setupKey = "lx-" + UUID().uuidString
     private let session: URLSession
+    private let onUpdateAlert: ((LXSourceUpdateAlert) -> Void)?
 
     private var context: JSContext?
     private var initInfo: LXSourceInfo?
@@ -24,9 +31,14 @@ final class LXSourceRuntime: @unchecked Sendable {
     private var requestTimeouts: [String: DispatchWorkItem] = [:]
     private var urlTasks: [String: URLSessionDataTask] = [:]
 
-    init(stored: StoredSource, scriptText: String) {
+    init(
+        stored: StoredSource,
+        scriptText: String,
+        onUpdateAlert: ((LXSourceUpdateAlert) -> Void)? = nil
+    ) {
         self.stored = stored
         self.scriptText = scriptText
+        self.onUpdateAlert = onUpdateAlert
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60
@@ -256,7 +268,12 @@ final class LXSourceRuntime: @unchecked Sendable {
                 urlTasks.removeValue(forKey: requestKey)?.cancel()
             }
         case "showUpdateAlert":
-            break
+            guard let data = data as? [String: Any] else { return }
+            let log = (data["log"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !log.isEmpty else { return }
+            let rawURL = (data["updateUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let updateURL = rawURL.isEmpty ? nil : rawURL
+            onUpdateAlert?(LXSourceUpdateAlert(log: log, updateUrl: updateURL))
         default:
             break
         }
