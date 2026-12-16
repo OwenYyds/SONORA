@@ -192,28 +192,31 @@ struct ShareSongButton: View {
     @State private var isPreparing = false
 
     var body: some View {
-        Button {
-            guard !isPreparing else { return }
-            isPreparing = true
-            TipCenter.shared.show("正在准备分享…", symbol: "square.and.arrow.up", tint: .blue)
-            Task {
-                let url = await downloads.prepareShareURL(for: track, source: sources)
-                if url != nil {
-                    // 等待 SwiftUI Menu 关闭动画结束，再由根视图弹出稳定的分享 sheet。
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                }
-                await MainActor.run {
-                    isPreparing = false
-                    if let url {
-                        ShareCenter.shared.present(url)
-                    } else {
-                        TipCenter.shared.error("分享文件准备失败")
+        if let url = downloads.shareURL(for: track) {
+            // 下载完成时已内嵌封面/歌词，直接分享原文件。
+            ShareLink(item: url) {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }
+        } else {
+            Button {
+                guard !isPreparing else { return }
+                isPreparing = true
+                TipCenter.shared.show("正在准备分享…", symbol: "square.and.arrow.up", tint: .blue)
+                Task {
+                    let url = await downloads.prepareShareURL(for: track, source: sources)
+                    await MainActor.run {
+                        isPreparing = false
+                        if let url {
+                            ShareCenter.shared.present(url)
+                        } else {
+                            TipCenter.shared.error("分享文件准备失败")
+                        }
                     }
                 }
+            } label: {
+                Label(isPreparing ? "准备分享…" : "分享", systemImage: "square.and.arrow.up")
             }
-        } label: {
-            Label(isPreparing ? "准备分享…" : "分享", systemImage: "square.and.arrow.up")
+            .disabled(isPreparing)
         }
-        .disabled(isPreparing)
     }
 }

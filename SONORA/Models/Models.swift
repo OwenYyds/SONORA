@@ -235,6 +235,8 @@ struct DownloadRecord: Codable, Identifiable, Equatable {
     var coverFileName: String?
     var fileSize: Int64
     var downloadedAt: Date
+    /// 下载完成后是否已把标题/封面/歌词写入音频文件；旧记录为 nil。
+    var metadataEmbedded: Bool? = nil
 
     var musicTrack: MusicTrack {
         let payload: [String: Any] = [
@@ -952,7 +954,15 @@ final class DownloadManager: ObservableObject {
         directory.appendingPathComponent(record.fileName)
     }
 
-    /// 已下载歌曲的分享文件：复制到临时目录，写入标题/歌手/专辑/封面/歌词后返回。
+    /// 已内嵌元数据的下载文件可直接分享，不复制、不改名。
+    func shareURL(for track: MusicTrack) -> URL? {
+        guard let record = records.first(where: { matches($0, track) }),
+              record.metadataEmbedded == true else { return nil }
+        let url = fileURL(record)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 旧下载记录在首次分享前补写元数据；之后返回原文件即可。
     @MainActor
     func prepareShareURL(for track: MusicTrack, source: SourceManager) async -> URL? {
         guard let record = records.first(where: { matches($0, track) }) else { return nil }
@@ -961,14 +971,26 @@ final class DownloadManager: ObservableObject {
             errorMessage = "下载文件不存在，无法分享"
             return nil
         }
+        if record.metadataEmbedded == true { return sourceURL }
+        let embedded = await embedMetadata(for: record, track: track, source: source)
+        if let index = records.firstIndex(where: { $0.id == record.id }) {
+            records[index].metadataEmbedded = embedded
+            save()
+        }
+        return sourceURL
+    }
 
+    /// 把标题/歌手/专辑/封面/歌词写入下载文件；下载完成和旧记录回填共用。
+    @MainActor
+    private func embedMetadata(for record: DownloadRecord, track: MusicTrack, source: SourceManager) async -> Bool {
+        let sourceURL = fileURL(record)
+        guard fileManager.fileExists(atPath: sourceURL.path) else { return false }
         var coverData: Data?
         if let coverURL = coverURL(record), let data = try? Data(contentsOf: coverURL) {
             coverData = data
         } else if let image = await CoverService.shared.image(for: track) {
             coverData = image.jpegData(compressionQuality: 0.92)
         }
-
         var lyrics: String?
         do {
             let payload = try await LyricProvider.fetch(track: track, source: source)
@@ -982,41 +1004,44 @@ final class DownloadManager: ObservableObject {
         } catch {
             DebugLog.write("[SHARE] lyric unavailable \(track.name): \(error.localizedDescription)")
         }
-
-        let ext = sourceURL.pathExtension.isEmpty ? "mp3" : sourceURL.pathExtension
-        let directory = fileManager.temporaryDirectory.appendingPathComponent("SONORA-Share", isDirectory: true)
-        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        // 顺手清理过期的临时分享文件，避免堆积
-        if let files = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil),
-           files.count > 20 {
-            files.forEach { try? fileManager.removeItem(at: $0) }
-        }
-
-        let base = Self.shareFileName(name: record.name, singer: record.singer)
-        let destination = directory.appendingPathComponent("\(base).\(ext)")
-        try? fileManager.removeItem(at: destination)
+        let tempURL = directory.appendingPathComponent(record.fileName + ".metadata.tmp")
         do {
+            try? fileManager.removeItem(at: tempURL)
             try AudioMetadataEmbedder.write(
                 source: sourceURL,
-                destination: destination,
+                destination: tempURL,
                 title: record.name,
                 artist: record.singer,
                 album: record.albumName,
                 coverData: coverData,
                 lyrics: lyrics
             )
-            return destination
+            try fileManager.removeItem(at: sourceURL)
+            try fileManager.moveItem(at: tempURL, to: sourceURL)
+            return true
         } catch {
-            DebugLog.write("[SHARE] metadata embed failed \(error.localizedDescription); falling back to copy")
-            do {
-                try fileManager.copyItem(at: sourceURL, to: destination)
-                return destination
-            } catch {
-                DebugLog.write("[SHARE] copy failed \(error.localizedDescription)")
-                errorMessage = "分享文件准备失败"
-                return nil
+            try? fileManager.removeItem(at: tempURL)
+            DebugLog.write("[SHARE] metadata embed failed \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// 启动后后台补齐旧下载文件的封面/歌词元数据。
+    @MainActor
+    func backfillMetadataIfNeeded(source: SourceManager) async {
+        guard !isBackfilling else { return }
+        isBackfilling = true
+        defer { isBackfilling = false }
+        for record in records where record.metadataEmbedded != true {
+            guard let index = records.firstIndex(where: { $0.id == record.id }) else { continue }
+            let embedded = await embedMetadata(for: record, track: record.musicTrack, source: source)
+            records[index].metadataEmbedded = embedded
+            if embedded,
+               let attributes = try? fileManager.attributesOfItem(atPath: fileURL(record).path),
+               let newSize = (attributes[.size] as? NSNumber)?.int64Value {
+                records[index].fileSize = newSize
             }
+            save()
         }
     }
 
@@ -1050,6 +1075,7 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var history: [DownloadHistoryEntry] = []
 
     private var workerRunning = false
+    private var isBackfilling = false
     /// 必须强引用，否则 session 被释放后收不到 delegate 回调
     private var activeSession: URLSession?
     private var activeTask: URLSessionDownloadTask?
@@ -1253,7 +1279,7 @@ final class DownloadManager: ObservableObject {
                 try? fileManager.removeItem(at: directory.appendingPathComponent(oldCover))
             }
         }
-        let record = DownloadRecord(
+        var record = DownloadRecord(
             id: track.id,
             platform: track.platform,
             songmid: track.songmid,
@@ -1266,8 +1292,15 @@ final class DownloadManager: ObservableObject {
             fileName: fileName,
             coverFileName: coverFileName,
             fileSize: size,
-            downloadedAt: Date()
+            downloadedAt: Date(),
+            metadataEmbedded: false
         )
+        record.metadataEmbedded = await embedMetadata(for: record, track: track, source: source)
+        if record.metadataEmbedded == true,
+           let attributes = try? fileManager.attributesOfItem(atPath: destination.path),
+           let newSize = (attributes[.size] as? NSNumber)?.int64Value {
+            record.fileSize = newSize
+        }
         records.removeAll { matches($0, track) }
         records.insert(record, at: 0)
         save()

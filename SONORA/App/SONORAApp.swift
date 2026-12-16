@@ -33,6 +33,9 @@ struct SONORAApp: App {
                 .environmentObject(favorites)
                 .task {
                     await sources.reloadIfNeeded()
+                    Task {
+                        await downloads.backfillMetadataIfNeeded(source: sources)
+                    }
                 }
         }
     }
