@@ -1876,7 +1876,20 @@ struct AddToPlaylistView: View {
                 Section("选择歌单") {
                     ForEach(store.playlists) { playlist in
                         Button {
-                            store.add(track, to: playlist.id)
+                            let added = store.add(track, to: playlist.id)
+                            if added {
+                                TipCenter.shared.show(
+                                    "已加入「\(playlist.name)」",
+                                    symbol: "text.badge.plus",
+                                    tint: AM.accent
+                                )
+                            } else {
+                                TipCenter.shared.show(
+                                    "《\(track.name)》已在「\(playlist.name)」中",
+                                    symbol: "info.circle.fill",
+                                    tint: .blue
+                                )
+                            }
                             dismiss()
                         } label: {
                             HStack {
@@ -1893,7 +1906,13 @@ struct AddToPlaylistView: View {
                     TextField("歌单名称", text: $newName)
                     Button("新建并添加") {
                         let playlist = store.create(name: newName)
-                        store.add(track, to: playlist.id)
+                        if store.add(track, to: playlist.id) {
+                            TipCenter.shared.show(
+                                "已加入「\(playlist.name)」",
+                                symbol: "text.badge.plus",
+                                tint: AM.accent
+                            )
+                        }
                         dismiss()
                     }
                     .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

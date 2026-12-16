@@ -1114,15 +1114,18 @@ final class PlaylistStore: ObservableObject {
         save()
     }
 
-    func add(_ track: MusicTrack, to playlistID: String) {
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
-        guard !playlists[index].tracks.contains(where: { $0.id == track.id }) else { return }
+    /// 返回是否真正新增；已存在时返回 false，方便界面给出准确提示。
+    @discardableResult
+    func add(_ track: MusicTrack, to playlistID: String) -> Bool {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return false }
+        guard !playlists[index].tracks.contains(where: { $0.id == track.id }) else { return false }
         var saved = SavedTrack(track: track)
         saved.addedAt = Date()
         // 新添加的歌曲默认排到歌单顶部。
         playlists[index].tracks.insert(saved, at: 0)
         playlists[index].updatedAt = Date()
         save()
+        return true
     }
 
     /// 批量添加（收藏榜单 / 搜索歌单）：保持传入顺序整体插入顶部。
