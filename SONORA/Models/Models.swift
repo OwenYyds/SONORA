@@ -451,6 +451,8 @@ final class DownloadManager: ObservableObject {
     private var workerRunning = false
     /// 必须强引用，否则 session 被释放后收不到 delegate 回调
     private var activeSession: URLSession?
+    private var activeTask: URLSessionDownloadTask?
+    private var cancelledTrackIDs: Set<String> = []
     private var workerSource: SourceManager?
     private let historyURL: URL
 
@@ -513,6 +515,27 @@ final class DownloadManager: ObservableObject {
         pending.removeAll()
     }
 
+    /// 取消一首正在下载或排队中的歌曲。
+    func cancel(_ track: MusicTrack) {
+        if currentTrack?.id == track.id {
+            cancelCurrentDownload()
+        } else {
+            pending.removeAll { $0.id == track.id }
+        }
+    }
+
+    /// 取消当前正在进行的下载；runQueue 会跳过历史记录并继续下一首。
+    func cancelCurrentDownload() {
+        guard let track = currentTrack else { return }
+        cancelledTrackIDs.insert(track.id)
+        activeTask?.cancel()
+        activeTask = nil
+        activeSession?.invalidateAndCancel()
+        activeSession = nil
+        currentProgress = 0
+        DebugLog.write("[DL] cancel requested \(track.name)")
+    }
+
     /// 串行下载：一首下完再下一首
     @MainActor
     private func runQueue() async {
@@ -530,19 +553,39 @@ final class DownloadManager: ObservableObject {
                 pending.removeAll()
                 return
             }
+            if cancelledTrackIDs.remove(track.id) != nil {
+                DebugLog.write("[DL] cancelled before start \(track.name)")
+                continue
+            }
             currentTrack = track
             currentProgress = 0
             DebugLog.write("[DL] start \(track.name)")
             do {
                 try await performDownload(track: track, source: source)
-                DebugLog.write("[DL] done \(track.name)")
-                appendHistory(track: track, success: true, message: nil)
-                TipCenter.shared.show("《\(track.name)》下载完成", symbol: "arrow.down.circle.fill", tint: .green)
+                if cancelledTrackIDs.remove(track.id) != nil {
+                    DebugLog.write("[DL] cancelled at completion \(track.name)")
+                    if let record = records.first(where: { $0.id == track.id }) {
+                        records.removeAll { $0.id == track.id }
+                        try? fileManager.removeItem(at: fileURL(record))
+                        if let cover = record.coverFileName {
+                            try? fileManager.removeItem(at: directory.appendingPathComponent(cover))
+                        }
+                        save()
+                    }
+                } else {
+                    DebugLog.write("[DL] done \(track.name)")
+                    appendHistory(track: track, success: true, message: nil)
+                    TipCenter.shared.show("《\(track.name)》下载完成", symbol: "arrow.down.circle.fill", tint: .green)
+                }
             } catch {
-                DebugLog.write("[DL] fail \(track.name) \(error.localizedDescription)")
-                // 带上歌曲名，交给全局 errorMessage 监听显示 tips，避免重复弹两次
-                errorMessage = "《\(track.name)》下载失败：\(error.localizedDescription)"
-                appendHistory(track: track, success: false, message: error.localizedDescription)
+                if cancelledTrackIDs.remove(track.id) != nil {
+                    DebugLog.write("[DL] cancelled \(track.name)")
+                } else {
+                    DebugLog.write("[DL] fail \(track.name) \(error.localizedDescription)")
+                    // 带上歌曲名，交给全局 errorMessage 监听显示 tips，避免重复弹两次
+                    errorMessage = "《\(track.name)》下载失败：\(error.localizedDescription)"
+                    appendHistory(track: track, success: false, message: error.localizedDescription)
+                }
             }
             currentTrack = nil
         }
@@ -554,7 +597,9 @@ final class DownloadManager: ObservableObject {
         let preferred = AudioQuality(rawValue: preferredRaw) ?? .k320
         let allowed = source.supportedQualities(for: track.platform)
         let quality = track.effectiveQuality(preferred: preferred, allowed: allowed)
+        if cancelledTrackIDs.contains(track.id) { throw CancellationError() }
         let urlString = try await source.musicURL(for: track, quality: quality)
+        if cancelledTrackIDs.contains(track.id) { throw CancellationError() }
         guard let remoteURL = URL(string: urlString) else {
             throw AppError.message("音源返回的下载地址无效")
         }
@@ -650,6 +695,7 @@ final class DownloadManager: ObservableObject {
                 onComplete: { [weak self] result in
                     sessionHolder?.finishTasksAndInvalidate()
                     self?.activeSession = nil
+                    self?.activeTask = nil
                     switch result {
                     case .success(let payload):
                         continuation.resume(returning: payload)
@@ -663,6 +709,7 @@ final class DownloadManager: ObservableObject {
             self.activeSession = session
             // 不能用带 completionHandler 的版本：那样不会回调 delegate 的 didFinishDownloadingTo
             let task = session.downloadTask(with: request)
+            self.activeTask = task
             task.resume()
         }
     }

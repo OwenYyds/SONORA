@@ -694,9 +694,15 @@ struct DownloadManagerView: View {
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
-                                Image(systemName: "arrow.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(AM.accent)
+                                Button {
+                                    downloads.cancel(track)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("取消下载")
                             }
                             ProgressView(value: downloads.currentProgress)
                                 .tint(AM.accent)
@@ -717,9 +723,15 @@ struct DownloadManagerView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
-                            Image(systemName: "clock")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.tertiary)
+                            Button {
+                                downloads.cancel(track)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("取消排队")
                         }
                     }
                 }
