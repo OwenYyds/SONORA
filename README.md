@@ -8,7 +8,7 @@
 
 原生界面 · Apple Music 风格 · 多平台聚合搜索 · 无 Electron / 无 React Native
 
-[![Version](https://img.shields.io/badge/Version-1.0.9-red)](https://github.com/OwenYyds/SONORA/releases)
+[![Version](https://img.shields.io/badge/Version-1.0.10-red)](https://github.com/OwenYyds/SONORA/releases)
 [![Release](https://img.shields.io/github/v/release/OwenYyds/SONORA?label=Release)](https://github.com/OwenYyds/SONORA/releases)
 [![Platform](https://img.shields.io/badge/Platform-iOS%2027%2B-black?logo=apple)](https://developer.apple.com/ios/)
 [![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)](https://swift.org)
@@ -120,9 +120,9 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
   - 播放控制（按压缩放反馈）、系统音量条、AirPlay / 待播清单
 - 待播清单内嵌在播放页（非独立层，无玻璃透出），顶部只有「随机播放」和「循环播放」；单曲循环时播放列表按钮带「1」角标
 - **全屏歌词**：按住歌词区域任意位置并向下滑动进入沉浸式全屏歌词，按住并向上滑动退出；轻点歌词行可跳转
-- 从迷你播放器位置向上滑入 / 向下收回，支持下拉关闭
+- 从迷你播放器位置向上滑入 / 向下收回，支持下拉关闭；真实迷你播放器始终保留在底层，不使用快照覆盖，展开态不裁剪圆角，避免边缘露出底层内容
 - 退出 App 后记住上次播放的歌曲与完整待播队列：冷启动时迷你播放器与播放页以该曲占位，待播清单显示上次的整个歌单，点播放即可从上次那首继续听整个歌单
-- **歌词**：Core Animation 逐字歌词，支持 LRC / 增强 LRC / YRC / TTML；LRC 行级歌词连续扫光、逐字歌词逐字扫光；当前行放大清晰、非当前行真实高斯模糊、长音强调、间奏三点、点击歌词行跳转、轻点空白切换全屏；背景由 `MTAudioProcessingTap + vDSP` 四频段能量驱动，4 个柔焦光斑分别随频段快起慢落呼吸
+- **歌词**：Core Animation 逐字歌词，支持 LRC / 增强 LRC / YRC / TTML；LRC 行级歌词连续扫光、逐字歌词逐字扫光；当前行放大清晰、非当前行真实高斯模糊、长音强调、间奏三点、点击歌词行跳转、轻点空白切换全屏；支持逐词/逐字时间校验、动态换行、音译/罗马音、TTML 多语言翻译、对唱、背景人声与 Ruby 注音；背景由 `MTAudioProcessingTap + vDSP` 四频段能量驱动，4 个柔焦光斑分别随频段快起慢落呼吸
 - **歌词翻译开关**：播放页底部控制栏独立「翻译」按钮，默认关闭；仅非中文歌词受开关影响，开启后同步显示中文翻译，中文歌词不显示翻译
 - 播放地址缓存，可在设置里清空
 
@@ -146,9 +146,9 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 
 ### 其他
 
-- 自定义歌单：新建、删除、添加歌曲、播放全部；新歌单和新添加的歌曲默认置顶
+- 自定义歌单：新建、重命名、删除、添加歌曲、播放全部；新歌单和新添加的歌曲默认置顶
 - 收藏歌曲：播放页星标按钮切换收藏，已收藏显示红色实心星；媒体库「收藏歌曲」单独保存和展示
-- 下载：离线播放、左滑删除、封面与元数据本地保存；下载完成即内嵌封面和歌词，旧下载启动后自动回填，分享只负责把文件交给系统分享面板
+- 下载：离线播放、左滑删除、封面与元数据本地保存；下载完成即把标题/歌手/专辑/封面/歌词写入音频文件（MP3 ID3v2.3 / FLAC / M4A），旧下载启动后自动回填，分享只负责把已内嵌元数据的原文件交给系统分享面板
 - LX Music 数据同步（协议 v4）：AES-128-ECB + RSA-OAEP 认证，WebSocket 同步自定义歌单，超过 1KB 的消息按 LX 约定 gzip 压缩；同步服务器地址与密码会被记住（密码优先存 Keychain），后续只需点击「开始同步」
   - 一键「开始同步」：先拉取云端数据与本机比较；一致则结束，不一致时由用户选择「覆盖云端（以本地为最新）」或「覆盖本地（以云端为最新）」后执行对应同步
 - 迷你播放条、播放结束自动下一首、播放地址缓存
@@ -228,9 +228,9 @@ SONORA/
 ├── SONORA.xcodeproj
 ├── SONORA/
 │   ├── App/
-│   │   └── SONORAApp.swift             # 入口、环境对象注入、启动时加载音源
+│   │   └── SONORAApp.swift             # 入口、环境对象注入、启动时加载音源与回填下载元数据
 │   ├── Models/
-│   │   └── Models.swift                # 数据模型、歌单存储、下载管理、LX 同步、各类缓存
+│   │   └── Models.swift                # 数据模型、歌单存储、下载/元数据嵌入、LX 同步、各类缓存
 │   ├── Source/
 │   │   ├── SourceManager.swift         # 音源导入/替换/移除、脚本自更新、脚本存储
 │   │   └── LXSourceRuntime.swift       # JavaScriptCore 宿主与原生桥
@@ -238,22 +238,29 @@ SONORA/
 │   │   └── SearchService.swift         # 多平台搜索、聚合排序、排行榜、歌单/歌手搜索
 │   ├── Player/
 │   │   └── PlayerEngine.swift          # AVPlayer、Now Playing、播放队列与播放模式
+│   ├── Lyrics/
+│   │   ├── LyricsModels.swift          # 歌词行/词/文档模型
+│   │   ├── LyricsParser.swift          # LRC / 增强 LRC / YRC / TTML 解析
+│   │   ├── LyricsProvider.swift        # 音源歌词 + 公开接口兜底 + 缓存
+│   │   ├── LyricsController.swift      # 歌词加载状态
+│   │   └── KaraokeLyricsView.swift     # Core Animation 逐字歌词视图
 │   ├── Views/
-│   │   ├── ContentView.swift           # Tab、设置页、歌单页、下载页
+│   │   ├── ContentView.swift           # Tab、播放页宿主、全局分享 sheet、设置页、歌单页、下载页
 │   │   ├── SearchView.swift            # 搜索页、排行榜页、歌单详情
-│   │   ├── PlayerView.swift            # 播放页、待播清单、音量条、AirPlay
+│   │   ├── PlayerView.swift            # 播放页、待播清单、翻译开关、音量条、AirPlay
 │   │   ├── LibraryView.swift           # 媒体库首页与歌手/专辑/歌曲
+│   │   ├── NativeChrome.swift          # 原生底部配件迷你播放器
 │   │   ├── SourcesView.swift           # 音源管理页
-│   │   └── DesignSystem.swift          # Apple Music 风格设计变量与小组件
+│   │   ├── Tips.swift                  # 全局提示 / 确认框
+│   │   ├── KeyboardDismiss.swift       # 全局收键盘
+│   │   └── DesignSystem.swift          # 设计变量、小组件、ShareCenter / ShareSongButton
 │   ├── Resources/
 │   │   ├── Info.plist
 │   │   └── LXUserAPI.js                # 官方 user-api-preload.js
 │   └── Assets.xcassets
 ├── LICENSE                             # Apache-2.0
 ├── docs/
-│   ├── FEASIBILITY.md                  # 为什么不上架、方案对比
-│   ├── UI-PLAN.md                      # UI 对齐 Apple Music 的分阶段记录
-│   ├── VERIFICATION.md                 # 验证清单
+│   ├── releases/                       # 版本更新日志
 │   └── screenshots/
 └── README.md
 ```
@@ -290,7 +297,8 @@ SONORA/
 
 - 咪咕不支持排行榜、歌单搜索、歌手搜索；QQ音乐不支持歌手搜索
 - 没有评论、MV、电台、播客
-- 下载没有进度条与断点续传（小文件直下）
+- 下载不支持断点续传（小文件直下）
+- 分享元数据写入支持 MP3 / FLAC / M4A；其他格式会回退为分享原始下载文件
 - 不支持自定义请求头代理（部分音源返回的地址需要 UA / Referer 时会失败）
 - 排行榜接口依赖平台公开接口，可能被限流或失效
 - 免费证书 7 天过期，需要重新签名安装
@@ -320,7 +328,7 @@ App 会按 `酷狗 → 酷我 → QQ → 网易云 → 咪咕` 顺序自动降�
 <details>
 <summary><b>为什么不上架 App Store？</b></summary>
 
-音源机制依赖用户自行提供的第三方脚本，涉及平台版权与分发合规问题，详见 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)。
+音源机制依赖用户自行提供的第三方脚本，涉及平台版权与分发合规问题，因此仅作为个人自签自用项目，不提供音源或音乐内容。
 </details>
 
 ---
