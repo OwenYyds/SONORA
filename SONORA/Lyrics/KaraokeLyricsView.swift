@@ -285,6 +285,7 @@ final class KaraokeLyricsUIView: UIView {
         activeIndex = -1
         lastTime = -1
         sync(force: true)
+        updateBlurLevels()
 
         // 在后台批量生成每行的高斯模糊快照，完成后回到主线程挂到 blurLayer。
         blurToken = UUID()
@@ -293,10 +294,11 @@ final class KaraokeLyricsUIView: UIView {
         let view = self
         Task.detached(priority: .utility) {
             for node in nodes {
-                guard let image = node.makeBlurredImage() else { continue }
+                let images = node.makeBlurredImages()
+                guard !images.isEmpty else { continue }
                 await MainActor.run {
                     guard view.blurToken == token else { return }
-                    node.applyBlurImage(image)
+                    node.applyBlurImages(images)
                 }
             }
         }
@@ -352,12 +354,30 @@ final class KaraokeLyricsUIView: UIView {
             if activeIndex >= 0, activeIndex < lineNodes.count {
                 lineNodes[activeIndex].setActive(true)
             }
+            updateBlurLevels()
             scrollToActive(animated: !force)
         }
         if activeIndex >= 0, activeIndex < lineNodes.count {
             lineNodes[activeIndex].update(time: time)
         }
         updateInterludeDots(time: time, document: document)
+    }
+
+    /// 当前行清晰，越远的非当前行模糊档位越高；手动滚动时全部恢复清晰以便阅读。
+    private func updateBlurLevels() {
+        guard !lineNodes.isEmpty else { return }
+        for (index, node) in lineNodes.enumerated() {
+            let level: Int
+            if activeIndex < 0 {
+                level = 2
+            } else if index == activeIndex {
+                level = 0
+            } else {
+                let distance = index < activeIndex ? (activeIndex - index + 1) : (index - activeIndex)
+                level = min(3, max(1, distance))
+            }
+            node.setBlurLevel(level)
+        }
     }
 
     private func updateInterludeDots(time: Double, document: LyricsDocument) {
@@ -464,7 +484,8 @@ private final class LyricLineNode {
     private let translationText: String?
     private let crispContainer = CALayer()
     private let blurLayer = CALayer()
-    private var hasBlurImage = false
+    private var blurImages: [CGImage] = []
+    private var blurLevel = 0
     private var baseLayers: [BaseToken] = []
     private var translationLayer: CATextLayer?
     private var highlights: [Highlight] = []
@@ -542,7 +563,8 @@ private final class LyricLineNode {
         let layerBounds = CGRect(x: 0, y: 0, width: width, height: height)
         blurLayer.frame = layerBounds
         blurLayer.contentsGravity = .resize
-        blurLayer.contentsScale = contentsScale
+        // 模糊快照按 1x 生成，足够承载 1~3pt 的高斯模糊，同时显著降低内存占用。
+        blurLayer.contentsScale = 1
         blurLayer.isHidden = true
         container.addSublayer(blurLayer)
         crispContainer.frame = layerBounds
@@ -634,8 +656,7 @@ private final class LyricLineNode {
             blurLayer.isHidden = true
             crispContainer.isHidden = false
         } else {
-            crispContainer.isHidden = hasBlurImage
-            blurLayer.isHidden = !hasBlurImage
+            applyCurrentVisibility()
         }
 
         CATransaction.begin()
@@ -742,10 +763,27 @@ private final class LyricLineNode {
         }
     }
 
-    /// 在后台线程生成真实高斯模糊快照；只使用不可变文本数据，不触碰 CALayer。
-    func makeBlurredImage() -> CGImage? {
+    private func applyCurrentVisibility() {
+        let shouldBlur = !isActive && blurLevel > 0 && !blurImages.isEmpty
+        crispContainer.isHidden = shouldBlur
+        blurLayer.isHidden = !shouldBlur
+        if shouldBlur {
+            blurLayer.contents = blurImages[min(blurLevel - 1, blurImages.count - 1)]
+        }
+    }
+
+    /// 距离当前行越远，模糊档位越高（0=清晰，1~3=由近到远）。
+    func setBlurLevel(_ level: Int) {
+        let clamped = min(3, max(0, level))
+        guard clamped != blurLevel else { return }
+        blurLevel = clamped
+        if !isActive { applyCurrentVisibility() }
+    }
+
+    /// 在后台线程生成 3 档真实高斯模糊快照；只使用不可变文本数据，不触碰 CALayer。
+    func makeBlurredImages() -> [CGImage] {
         let format = UIGraphicsImageRendererFormat()
-        format.scale = contentsScale
+        format.scale = 1
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
         let image = renderer.image { _ in
@@ -770,26 +808,25 @@ private final class LyricLineNode {
                     )
             }
         }
-        guard let cgImage = image.cgImage else { return nil }
+        guard let cgImage = image.cgImage else { return [] }
         let ciImage = CIImage(cgImage: cgImage)
-        // CIImage 坐标是像素：2pt 的模糊在 3x 屏上对应 sigma=6。
-        let sigma = max(1.5, contentsScale * 2.0)
-        let blurred = ciImage.clampedToExtent()
-            .applyingGaussianBlur(sigma: sigma)
-            .cropped(to: ciImage.extent)
-        return Self.ciContext.createCGImage(blurred, from: blurred.extent)
+        let sigmas: [CGFloat] = [1.2, 2.2, 3.4]
+        var result: [CGImage] = []
+        result.reserveCapacity(sigmas.count)
+        for sigma in sigmas {
+            let blurred = ciImage.clampedToExtent()
+                .applyingGaussianBlur(sigma: sigma)
+                .cropped(to: ciImage.extent)
+            if let output = Self.ciContext.createCGImage(blurred, from: blurred.extent) {
+                result.append(output)
+            }
+        }
+        return result
     }
 
-    func applyBlurImage(_ image: CGImage) {
-        blurLayer.contents = image
-        hasBlurImage = true
-        if isActive {
-            blurLayer.isHidden = true
-            crispContainer.isHidden = false
-        } else {
-            blurLayer.isHidden = false
-            crispContainer.isHidden = true
-        }
+    func applyBlurImages(_ images: [CGImage]) {
+        blurImages = images
+        if !isActive { applyCurrentVisibility() }
     }
 
     func update(time: Double) {
