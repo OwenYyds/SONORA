@@ -433,7 +433,7 @@ struct PlayerView: View {
                 } label: {
                     Label(
                         (player.current.map { downloads.isDownloaded($0) } ?? false) ? "已下载" : "下载",
-                        systemImage: "arrow.down.circle"
+                        systemImage: (player.current.map { downloads.isDownloaded($0) } ?? false) ? "arrow.down.circle.fill" : "arrow.down.circle"
                     )
                 }
                 .disabled(player.current == nil || (player.current.map { downloads.isDownloaded($0) } ?? true))

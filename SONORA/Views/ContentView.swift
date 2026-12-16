@@ -1489,7 +1489,7 @@ struct PlaylistDetailView: View {
 
                 // 下载：全部已下载时显示对勾
                 glassCircleButton(
-                    systemImage: allDownloaded ? "checkmark" : "arrow.down",
+                    systemImage: allDownloaded ? "arrow.down.circle.fill" : "arrow.down",
                     size: 52
                 ) {
                     if !allDownloaded {
@@ -1587,11 +1587,12 @@ struct PlaylistDetailView: View {
                 NowPlayingBars(isPlaying: coordinator.isPlaying)
             }
 
-            // 下载状态（参考图：已下载显示对勾）
+            // 已下载统一使用向下箭头标识
             if downloaded {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AM.accent)
+                    .accessibilityLabel("已下载")
             }
 
             Menu {
@@ -1604,8 +1605,12 @@ struct PlaylistDetailView: View {
                 Button {
                     Task { await downloads.enqueue(track: track, source: sources) }
                 } label: {
-                    Label("下载", systemImage: "arrow.down.circle")
+                    Label(
+                        downloaded ? "已下载" : "下载",
+                        systemImage: downloaded ? "arrow.down.circle.fill" : "arrow.down.circle"
+                    )
                 }
+                .disabled(downloaded || downloads.isDownloading(track))
 
                 Button(role: .destructive) {
                     store.removeTrack(saved.id, from: playlistID)
@@ -2008,7 +2013,7 @@ struct ChartSongsView: View {
                 .disabled(tracks.isEmpty)
                 .accessibilityLabel("播放")
 
-                glassCircleButton(systemImage: allDownloaded ? "checkmark" : "arrow.down", size: 52) {
+                glassCircleButton(systemImage: allDownloaded ? "arrow.down.circle.fill" : "arrow.down", size: 52) {
                     if !allDownloaded {
                         let missing = tracks.filter { !isDownloaded($0) }.count
                         TipCenter.shared.confirm(
@@ -2112,9 +2117,10 @@ struct ChartSongsView: View {
             }
 
             if isDownloaded(track) {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AM.accent)
+                    .accessibilityLabel("已下载")
             }
 
             Menu {
@@ -2127,7 +2133,7 @@ struct ChartSongsView: View {
                 Button {
                     Task { await download(track) }
                 } label: {
-                    Label(isDownloaded(track) ? "已下载" : "下载", systemImage: isDownloaded(track) ? "checkmark.circle" : "arrow.down.circle")
+                    Label(isDownloaded(track) ? "已下载" : "下载", systemImage: isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
                 }
                 .disabled(isDownloaded(track))
             } label: {

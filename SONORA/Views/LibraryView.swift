@@ -552,7 +552,7 @@ struct LibrarySongRow: View {
         Button {
             Task { await downloads.enqueue(track: item.track, source: sources) }
         } label: {
-            Label(item.isDownloaded ? "已下载" : "下载", systemImage: "arrow.down.circle")
+            Label(item.isDownloaded ? "已下载" : "下载", systemImage: item.isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
         }
         .disabled(item.isDownloaded)
 

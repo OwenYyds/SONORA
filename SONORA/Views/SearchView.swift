@@ -480,7 +480,7 @@ struct SearchView: View {
                 } label: {
                     Label(
                         downloads.isDownloaded(track) ? "已下载" : "下载",
-                        systemImage: downloads.isDownloaded(track) ? "checkmark.circle" : "arrow.down.circle"
+                        systemImage: downloads.isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle"
                     )
                 }
                 .disabled(downloads.isDownloading(track) || downloads.isDownloaded(track))
@@ -829,7 +829,7 @@ struct SearchPlaylistView: View {
                 Button {
                     Task { await download(track) }
                 } label: {
-                    Label(isDownloaded(track) ? "已下载" : "下载", systemImage: isDownloaded(track) ? "checkmark.circle" : "arrow.down.circle")
+                    Label(isDownloaded(track) ? "已下载" : "下载", systemImage: isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
                 }
                 .disabled(downloadingID != nil || isDownloaded(track))
                 Button {
