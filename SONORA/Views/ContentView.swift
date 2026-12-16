@@ -1123,8 +1123,9 @@ struct PlaylistsView: View {
     @EnvironmentObject private var chrome: BottomChromeModel
     @EnvironmentObject private var store: PlaylistStore
     @EnvironmentObject private var coordinator: PlaybackCoordinator
-    @State private var showCreate = false
-    @State private var newName = ""
+    @State private var showNameEditor = false
+    @State private var renameID: String?
+    @State private var nameInput = ""
     @State private var query = ""
     @State private var openFirst = false
 
@@ -1152,6 +1153,13 @@ struct PlaylistsView: View {
                         } label: {
                             row(playlist)
                         }
+                        .contextMenu {
+                            Button {
+                                beginRename(playlist)
+                            } label: {
+                                Label("修改名称", systemImage: "pencil")
+                            }
+                        }
                     }
                     .onDelete(perform: store.remove)
                 }
@@ -1176,17 +1184,22 @@ struct PlaylistsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    newName = ""
-                    showCreate = true
+                    renameID = nil
+                    nameInput = ""
+                    showNameEditor = true
                 } label: {
                     Image(systemName: "plus")
                 }
             }
         }
-        .alert("新建歌单", isPresented: $showCreate) {
-            TextField("歌单名称", text: $newName)
-            Button("创建") {
-                _ = store.create(name: newName)
+        .alert(renameID == nil ? "新建歌单" : "修改歌单名称", isPresented: $showNameEditor) {
+            TextField("歌单名称", text: $nameInput)
+            Button(renameID == nil ? "创建" : "保存") {
+                if let renameID {
+                    store.rename(renameID, name: nameInput)
+                } else {
+                    _ = store.create(name: nameInput)
+                }
             }
             Button("取消", role: .cancel) {}
         }
@@ -1202,6 +1215,12 @@ struct PlaylistsView: View {
             }
             #endif
         }
+    }
+
+    private func beginRename(_ playlist: UserPlaylist) {
+        renameID = playlist.id
+        nameInput = playlist.name
+        showNameEditor = true
     }
 
     private func row(_ playlist: UserPlaylist) -> some View {
@@ -1254,6 +1273,8 @@ struct PlaylistDetailView: View {
 
     @State private var query = ""
     @State private var sortOption: PlaylistSortOption = .added
+    @State private var showRename = false
+    @State private var renameName = ""
 
     private var playlist: UserPlaylist? { store.playlist(id: playlistID) }
 
@@ -1339,6 +1360,13 @@ struct PlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button {
+                        renameName = playlist?.name ?? ""
+                        showRename = true
+                    } label: {
+                        Label("修改名称", systemImage: "pencil")
+                    }
+                    Divider()
                     Section("排序方式") {
                         ForEach(PlaylistSortOption.allCases) { option in
                             Button {
@@ -1365,6 +1393,13 @@ struct PlaylistDetailView: View {
                 }
                 .accessibilityLabel("播放列表设置")
             }
+        }
+        .alert("修改歌单名称", isPresented: $showRename) {
+            TextField("歌单名称", text: $renameName)
+            Button("保存") {
+                store.rename(playlistID, name: renameName)
+            }
+            Button("取消", role: .cancel) {}
         }
     }
 
