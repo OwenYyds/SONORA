@@ -872,6 +872,7 @@ enum DownloadSortOption: String, CaseIterable, Identifiable {
 
 struct DownloadsView: View {
     @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var sources: SourceManager
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @State private var query = ""
@@ -1126,9 +1127,7 @@ struct DownloadsView: View {
                     Label("添加到歌单", systemImage: "text.badge.plus")
                 }
 
-                ShareLink(item: downloads.fileURL(record)) {
-                    Label("分享", systemImage: "square.and.arrow.up")
-                }
+                ShareSongButton(track: record.musicTrack)
 
                 Button(role: .destructive) {
                     if let index = downloads.records.firstIndex(where: { $0.id == record.id }) {

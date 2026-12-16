@@ -184,7 +184,7 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-/// 已下载歌曲的分享按钮：异步准备内嵌封面和歌词的临时文件，再弹出系统分享面板。
+/// 已下载歌曲的分享按钮：已内嵌文件直接交给根视图分享；旧文件先补写元数据。
 struct ShareSongButton: View {
     let track: MusicTrack
     @EnvironmentObject private var downloads: DownloadManager
@@ -192,21 +192,23 @@ struct ShareSongButton: View {
     @State private var isPreparing = false
 
     var body: some View {
-        if let url = downloads.shareURL(for: track) {
-            // 下载完成时已内嵌封面/歌词，直接分享原文件。
-            ShareLink(item: url) {
-                Label("分享", systemImage: "square.and.arrow.up")
-            }
-        } else {
-            Button {
-                guard !isPreparing else { return }
+        Button {
+            guard !isPreparing else { return }
+            if let url = downloads.shareURL(for: track) {
+                Task {
+                    // 等待菜单关闭动画结束，再由根视图稳定 Sheet 弹出分享面板。
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    await MainActor.run {
+                        ShareCenter.shared.present(url)
+                    }
+                }
+            } else {
                 isPreparing = true
                 TipCenter.shared.show("正在准备分享…", symbol: "square.and.arrow.up", tint: .blue)
                 Task {
                     let url = await downloads.prepareShareURL(for: track, source: sources)
                     if url != nil {
-                        // 等待菜单完全关闭，避免根视图 Sheet 被菜单关闭流程带走。
-                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        try? await Task.sleep(nanoseconds: 300_000_000)
                     }
                     await MainActor.run {
                         isPreparing = false
@@ -217,10 +219,10 @@ struct ShareSongButton: View {
                         }
                     }
                 }
-            } label: {
-                Label(isPreparing ? "准备分享…" : "分享", systemImage: "square.and.arrow.up")
             }
-            .disabled(isPreparing)
+        } label: {
+            Label(isPreparing ? "准备分享…" : "分享", systemImage: "square.and.arrow.up")
         }
+        .disabled(isPreparing)
     }
 }

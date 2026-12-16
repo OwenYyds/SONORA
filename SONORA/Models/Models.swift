@@ -965,11 +965,17 @@ final class DownloadManager: ObservableObject {
     /// 旧下载记录在首次分享前补写元数据；之后返回原文件即可。
     @MainActor
     func prepareShareURL(for track: MusicTrack, source: SourceManager) async -> URL? {
-        guard let record = records.first(where: { matches($0, track) }) else { return nil }
+        guard var record = records.first(where: { matches($0, track) }) else { return nil }
         let sourceURL = fileURL(record)
         guard fileManager.fileExists(atPath: sourceURL.path) else {
             errorMessage = "下载文件不存在，无法分享"
             return nil
+        }
+        while embeddingIDs.contains(record.id) {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard let latest = records.first(where: { $0.id == record.id }) else { return nil }
+            record = latest
+            if record.metadataEmbedded == true { return fileURL(record) }
         }
         if record.metadataEmbedded == true { return sourceURL }
         let embedded = await embedMetadata(for: record, track: track, source: source)
@@ -983,6 +989,9 @@ final class DownloadManager: ObservableObject {
     /// 把标题/歌手/专辑/封面/歌词写入下载文件；下载完成和旧记录回填共用。
     @MainActor
     private func embedMetadata(for record: DownloadRecord, track: MusicTrack, source: SourceManager) async -> Bool {
+        guard !embeddingIDs.contains(record.id) else { return false }
+        embeddingIDs.insert(record.id)
+        defer { embeddingIDs.remove(record.id) }
         let sourceURL = fileURL(record)
         guard fileManager.fileExists(atPath: sourceURL.path) else { return false }
         var coverData: Data?
@@ -1076,6 +1085,7 @@ final class DownloadManager: ObservableObject {
 
     private var workerRunning = false
     private var isBackfilling = false
+    private var embeddingIDs = Set<String>()
     /// 必须强引用，否则 session 被释放后收不到 delegate 回调
     private var activeSession: URLSession?
     private var activeTask: URLSessionDownloadTask?
