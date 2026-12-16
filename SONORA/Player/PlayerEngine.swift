@@ -530,6 +530,20 @@ final class PlaybackCoordinator: ObservableObject {
         await playCurrent()
     }
 
+    /// 顺序播放一组歌曲：清空随机模式并从第一首开始。
+    func playAll(_ tracks: [MusicTrack]) async {
+        guard let first = tracks.first else { return }
+        isShuffle = false
+        await play(track: first, queue: tracks)
+    }
+
+    /// 随机播放一组歌曲：开启随机模式并从随机一首开始。
+    func shuffleAll(_ tracks: [MusicTrack]) async {
+        guard let random = tracks.randomElement() else { return }
+        isShuffle = true
+        await play(track: random, queue: tracks)
+    }
+
     func play(record: DownloadRecord, queue records: [DownloadRecord]) async {
         let tracks = records.map { record -> MusicTrack in
             var track = record.musicTrack

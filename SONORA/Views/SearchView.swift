@@ -926,15 +926,11 @@ struct SearchPlaylistView: View {
     }
 
     private func playAll() {
-        guard let first = tracks.first else { return }
-        coordinator.isShuffle = false
-        Task { await coordinator.play(track: first, queue: tracks) }
+        Task { await coordinator.playAll(tracks) }
     }
 
     private func shuffleAll() {
-        guard let random = tracks.randomElement() else { return }
-        coordinator.isShuffle = true
-        Task { await coordinator.play(track: random, queue: tracks) }
+        Task { await coordinator.shuffleAll(tracks) }
     }
 
     private func isDownloaded(_ track: MusicTrack) -> Bool {

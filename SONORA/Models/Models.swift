@@ -177,6 +177,22 @@ func doubleValue(_ value: Any?) -> Double {
     return 0
 }
 
+/// 统一的稳定 JSON 字符串：用于同步 MD5 和冲突比较。
+func canonicalJSONString(_ object: [String: Any]) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+          let text = String(data: data, encoding: .utf8) else { return "{}" }
+    return text
+}
+
+/// 统一的 Application Support 子目录定位，避免各 Store 重复 force unwrap。
+enum AppStoragePaths {
+    static func directory(named name: String, fileManager: FileManager = .default) -> URL {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        return base.appendingPathComponent(name, isDirectory: true)
+    }
+}
+
 // MARK: - Debug log (DEBUG only)
 
 /// 调试钩子的一次性标记：Tab 重建时不要重复触发自动搜索/自动播放
@@ -360,9 +376,7 @@ final class DownloadManager: ObservableObject {
     private let fileManager = FileManager.default
 
     init() {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
-        directory = base.appendingPathComponent("LXMusicDownloads", isDirectory: true)
+        directory = AppStoragePaths.directory(named: "LXMusicDownloads", fileManager: fileManager)
         metadataURL = directory.appendingPathComponent("downloads.json")
         historyURL = directory.appendingPathComponent("history.json")
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -977,9 +991,7 @@ final class PlaylistStore: ObservableObject {
     private let fileManager = FileManager.default
 
     init() {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
-        directory = base.appendingPathComponent("LXMusicPlaylists", isDirectory: true)
+        directory = AppStoragePaths.directory(named: "LXMusicPlaylists", fileManager: fileManager)
         fileURL = directory.appendingPathComponent("playlists.json")
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: fileURL) {
@@ -1163,9 +1175,7 @@ final class FavoriteStore: ObservableObject {
     private let fileManager = FileManager.default
 
     init() {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
-        directory = base.appendingPathComponent("LXMusicFavorites", isDirectory: true)
+        directory = AppStoragePaths.directory(named: "LXMusicFavorites", fileManager: fileManager)
         fileURL = directory.appendingPathComponent("favorites.json")
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: fileURL) {
@@ -1491,7 +1501,7 @@ private final class LXSyncClient {
                 result = [:]
             }
         case "list_sync_get_md5":
-            result = SyncCrypto.md5Hex(canonicalJSON(localData))
+            result = SyncCrypto.md5Hex(canonicalJSONString(localData))
         case "list_sync_get_sync_mode":
             result = mode.clientMode
         case "list_sync_get_list_data":
@@ -1550,11 +1560,6 @@ private final class LXSyncClient {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func canonicalJSON(_ object: [String: Any]) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else { return "{}" }
-        return text
-    }
 }
 
 enum SyncConflictChoice {
@@ -1696,7 +1701,7 @@ final class LXSyncManager: ObservableObject {
     }
 
     private func isSameListData(_ lhs: [String: Any], _ rhs: [String: Any]) -> Bool {
-        canonicalJSON(lhs) == canonicalJSON(rhs)
+        canonicalJSONString(lhs) == canonicalJSONString(rhs)
     }
 
     private func counts(from data: [String: Any]) -> (playlists: Int, tracks: Int) {
@@ -1705,12 +1710,6 @@ final class LXSyncManager: ObservableObject {
             total + ((item["list"] as? [[String: Any]])?.count ?? 0)
         }
         return (userList.count, tracks)
-    }
-
-    private func canonicalJSON(_ object: [String: Any]) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else { return "{}" }
-        return text
     }
 
     func dismissError() { errorMessage = nil }

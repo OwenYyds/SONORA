@@ -1834,15 +1834,11 @@ struct PlaylistDetailView: View {
     }
 
     private func playAll() {
-        guard let first = visibleTracks.first else { return }
-        coordinator.isShuffle = false
-        Task { await coordinator.play(track: first, queue: visibleTracks) }
+        Task { await coordinator.playAll(visibleTracks) }
     }
 
     private func shuffleAll() {
-        guard let random = visibleTracks.randomElement() else { return }
-        coordinator.isShuffle = true
-        Task { await coordinator.play(track: random, queue: visibleTracks) }
+        Task { await coordinator.shuffleAll(visibleTracks) }
     }
 
     private func downloadAll() {
@@ -2359,15 +2355,11 @@ struct ChartSongsView: View {
     }
 
     private func playAll() {
-        guard let first = tracks.first else { return }
-        coordinator.isShuffle = false
-        Task { await coordinator.play(track: first, queue: tracks) }
+        Task { await coordinator.playAll(tracks) }
     }
 
     private func shuffleAll() {
-        guard let random = tracks.randomElement() else { return }
-        coordinator.isShuffle = true
-        Task { await coordinator.play(track: random, queue: tracks) }
+        Task { await coordinator.shuffleAll(tracks) }
     }
 
     private func downloadAll() {

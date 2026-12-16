@@ -364,15 +364,11 @@ struct LibrarySongsView: View {
     }
 
     private func play(from items: [LibraryTrack]) {
-        guard let first = items.first else { return }
-        coordinator.isShuffle = false
-        Task { await coordinator.play(track: first.track, queue: items.map(\.track)) }
+        Task { await coordinator.playAll(items.map(\.track)) }
     }
 
     private func shuffle(from items: [LibraryTrack]) {
-        guard let random = items.randomElement() else { return }
-        coordinator.isShuffle = true
-        Task { await coordinator.play(track: random.track, queue: items.map(\.track)) }
+        Task { await coordinator.shuffleAll(items.map(\.track)) }
     }
 
     var body: some View {
@@ -613,15 +609,11 @@ struct FavoritesView: View {
     }
 
     private func play(from items: [SavedTrack]) {
-        guard let first = items.first else { return }
-        coordinator.isShuffle = false
-        Task { await coordinator.play(track: first.musicTrack, queue: items.map(\.musicTrack)) }
+        Task { await coordinator.playAll(items.map(\.musicTrack)) }
     }
 
     private func shuffle(from items: [SavedTrack]) {
-        guard let random = items.randomElement() else { return }
-        coordinator.isShuffle = true
-        Task { await coordinator.play(track: random.musicTrack, queue: items.map(\.musicTrack)) }
+        Task { await coordinator.shuffleAll(items.map(\.musicTrack)) }
     }
 
     var body: some View {
