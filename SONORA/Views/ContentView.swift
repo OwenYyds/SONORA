@@ -905,9 +905,7 @@ struct DownloadsView: View {
                 List {
                     Section {
                         LibraryInlineSearchBar(text: $query, prompt: "搜索已下载歌曲")
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                            .librarySearchRow()
                     }
 
                     if filteredRecords.isEmpty {
@@ -1215,9 +1213,7 @@ struct PlaylistsView: View {
                 List {
                     Section {
                         LibraryInlineSearchBar(text: $query, prompt: "搜索播放列表、歌曲")
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                            .librarySearchRow()
                     }
 
                     if filteredPlaylists.isEmpty {

@@ -334,6 +334,15 @@ struct LibraryInlineSearchBar: View {
     }
 }
 
+extension View {
+    /// 媒体库子页面首行搜索框的统一 List 样式。
+    func librarySearchRow() -> some View {
+        listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}
+
 // MARK: - 歌曲
 
 enum LibrarySongSort: String, CaseIterable, Identifiable {
@@ -416,9 +425,7 @@ struct LibrarySongsView: View {
                     if showsLibraryChrome {
                         Section {
                             LibraryInlineSearchBar(text: $query, prompt: "搜索歌曲、歌手、专辑")
-                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
+                                .librarySearchRow()
                         }
                     }
 
@@ -673,9 +680,7 @@ struct FavoritesView: View {
                 List {
                     Section {
                         LibraryInlineSearchBar(text: $query, prompt: "搜索收藏歌曲")
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                            .librarySearchRow()
                     }
 
                     if items.isEmpty {
@@ -789,9 +794,7 @@ struct LibraryArtistsView: View {
                 List {
                     Section {
                         LibraryInlineSearchBar(text: $query, prompt: "搜索歌手")
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                            .librarySearchRow()
                     }
 
                     if filtered.isEmpty {
@@ -877,9 +880,7 @@ struct LibraryAlbumsView: View {
                 List {
                     Section {
                         LibraryInlineSearchBar(text: $query, prompt: "搜索专辑、歌手")
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                            .librarySearchRow()
                     }
 
                     if filtered.isEmpty {
