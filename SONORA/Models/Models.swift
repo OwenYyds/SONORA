@@ -1145,11 +1145,17 @@ private struct LXSyncKeyInfo: Codable {
 private enum SyncMode {
     case pull
     case push
+    case merge
 
     var clientMode: String {
         switch self {
-        case .pull: return "overwrite_remote_local_full"
-        case .push: return "overwrite_local_remote_full"
+        // 以 LX 服务端视角命名：local 是服务端，remote 是当前客户端。
+        // 服务端用 local 覆盖 remote，客户端收到远端完整数据。
+        case .pull: return "overwrite_local_remote_full"
+        // 客户端完整数据覆盖服务端，服务端不返回列表数据。
+        case .push: return "overwrite_remote_local_full"
+        // 服务端执行合并，remote（当前客户端）优先；合并结果会回传给客户端。
+        case .merge: return "merge_remote_local"
         }
     }
 }
@@ -1217,6 +1223,40 @@ private enum SyncCrypto {
 }
 
 private enum Gzip {
+    static func compress(_ data: Data) -> Data? {
+        guard !data.isEmpty else { return nil }
+        var stream = z_stream()
+        var status = deflateInit2_(
+            &stream,
+            Z_DEFAULT_COMPRESSION,
+            Z_DEFLATED,
+            16 + MAX_WBITS,
+            8,
+            Z_DEFAULT_STRATEGY,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size)
+        )
+        guard status == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+        var output = Data()
+        var buffer = [UInt8](repeating: 0, count: 32768)
+        let bufferCount = buffer.count
+        data.withUnsafeBytes { input in
+            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: input.bindMemory(to: Bytef.self).baseAddress)
+            stream.avail_in = uInt(data.count)
+            repeat {
+                let written = buffer.withUnsafeMutableBytes { ptr -> Int in
+                    stream.next_out = ptr.bindMemory(to: Bytef.self).baseAddress
+                    stream.avail_out = uInt(bufferCount)
+                    status = deflate(&stream, Z_FINISH)
+                    return bufferCount - Int(stream.avail_out)
+                }
+                if written > 0 { output.append(buffer, count: written) }
+            } while status == Z_OK
+        }
+        return status == Z_STREAM_END ? output : nil
+    }
+
     static func decompress(_ data: Data) -> Data? {
         guard !data.isEmpty else { return nil }
         var stream = z_stream()
@@ -1367,7 +1407,14 @@ private final class LXSyncClient {
         var result: Any = NSNull()
         switch action {
         case "getEnabledFeatures":
-            result = ["list": true, "dislike": false]
+            // 对齐 LX desktop：list 能力版本为 1，返回对象并明确启用快照同步。
+            let supported = arguments.count > 1 ? arguments[1] as? [String: Any] : nil
+            let listVersion = (supported?["list"] as? NSNumber)?.intValue ?? 1
+            if listVersion == 1 {
+                result = ["list": ["skipSnapshot": false]]
+            } else {
+                result = [:]
+            }
         case "list_sync_get_md5":
             result = SyncCrypto.md5Hex(canonicalJSON(localData))
         case "list_sync_get_sync_mode":
@@ -1397,7 +1444,15 @@ private final class LXSyncClient {
         let response: [String: Any] = ["name": name, "error": NSNull(), "data": result]
         guard let responseData = try? JSONSerialization.data(withJSONObject: response),
               let text = String(data: responseData, encoding: .utf8) else { return false }
-        try await socket.send(.string(text))
+        // 对齐 LX encodeData：超过 1KB 的消息 gzip 后以 cg_ 前缀发送。
+        let outgoing: String
+        if text.utf8.count > 1024,
+           let compressed = Gzip.compress(Data(text.utf8)) {
+            outgoing = "cg_" + compressed.base64EncodedString()
+        } else {
+            outgoing = text
+        }
+        try await socket.send(.string(outgoing))
         return finished
     }
 
@@ -1449,7 +1504,8 @@ final class LXSyncManager: ObservableObject {
         await sync(store: store, mode: .push)
     }
 
-    /// 一键同步：本地为空直接拉取远端；本地有数据则合并后上传
+    /// 一键同步：交给 LX 服务端执行 merge_remote_local 合并（当前客户端优先），
+    /// 与 LX Music Desktop 的客户端/服务端协议保持一致。
     func startSync(store: PlaylistStore) async {
         guard !isSyncing else { return }
         guard !password.isEmpty else {
@@ -1460,73 +1516,27 @@ final class LXSyncManager: ObservableObject {
         status = "连接同步服务器…"
         defer { isSyncing = false }
         do {
-            let pullClient = try LXSyncClient(
+            let client = try LXSyncClient(
                 serverURL: serverURL,
                 password: password,
-                mode: .pull,
+                mode: .merge,
                 localData: localListData(store: store)
             )
-            let remote = try await pullClient.run()
+            let remote = try await client.run()
 
-            if store.playlists.isEmpty {
-                if let remote {
-                    applyRemote(remote, store: store)
-                    status = "已同步远端歌单（\(store.playlists.count) 个）"
-                } else {
-                    status = "服务器没有歌单数据，本机保持为空"
-                }
-                return
+            if let remote {
+                applyRemote(remote, store: store)
+                status = "已同步歌单（\(store.playlists.count) 个）"
+                DebugLog.write("[SYNC] merged playlists=\(store.playlists.count)")
+            } else if store.playlists.isEmpty {
+                status = "服务器没有歌单数据，本机保持为空"
+            } else {
+                status = "已上传本机歌单（\(store.playlists.count) 个）"
             }
-
-            // 本地有数据：合并后推回服务器
-            let merged = merge(local: store.playlists, remote: remote)
-            store.replaceAll(merged)
-            let pushClient = try LXSyncClient(
-                serverURL: serverURL,
-                password: password,
-                mode: .push,
-                localData: localListData(store: store)
-            )
-            _ = try await pushClient.run()
-            status = "已合并本地与远端并同步（\(merged.count) 个歌单）"
-            DebugLog.write("[SYNC] merged playlists=\(merged.count)")
         } catch {
             status = ""
             errorMessage = error.localizedDescription
         }
-    }
-
-    /// 合并规则：同 id 歌单合并歌曲（按歌曲 id 去重），本地优先；远端独有歌单追加
-    private func merge(local: [UserPlaylist], remote: [String: Any]?) -> [UserPlaylist] {
-        guard let remote else { return local }
-        let remotePlaylists = playlists(from: remote)
-        guard !remotePlaylists.isEmpty else { return local }
-
-        var result: [UserPlaylist] = []
-        var usedRemoteIDs = Set<String>()
-
-        for playlist in local {
-            guard let match = remotePlaylists.first(where: { $0.id == playlist.id || $0.name == playlist.name }) else {
-                result.append(playlist)
-                continue
-            }
-            usedRemoteIDs.insert(match.id)
-            var tracks = playlist.tracks
-            let existing = Set(tracks.map(\.id))
-            tracks.append(contentsOf: match.tracks.filter { !existing.contains($0.id) })
-            result.append(UserPlaylist(
-                id: playlist.id,
-                name: playlist.name.isEmpty ? match.name : playlist.name,
-                tracks: tracks,
-                createdAt: playlist.createdAt,
-                updatedAt: max(playlist.updatedAt, match.updatedAt)
-            ))
-        }
-
-        for playlist in remotePlaylists where !usedRemoteIDs.contains(playlist.id) {
-            result.append(playlist)
-        }
-        return result
     }
 
     func dismissError() { errorMessage = nil }
@@ -1558,6 +1568,15 @@ final class LXSyncManager: ObservableObject {
                 }
             case .push:
                 status = "已上传本机歌单（\(store.playlists.count) 个）"
+            case .merge:
+                if let remote {
+                    applyRemote(remote, store: store)
+                    status = "已同步歌单（\(store.playlists.count) 个）"
+                } else if store.playlists.isEmpty {
+                    status = "服务器没有歌单数据，本机保持为空"
+                } else {
+                    status = "已上传本机歌单（\(store.playlists.count) 个）"
+                }
             }
         } catch {
             status = ""

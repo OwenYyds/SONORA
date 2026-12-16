@@ -146,8 +146,8 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 
 - 自定义歌单：新建、删除、添加歌曲、播放全部；新歌单和新添加的歌曲默认置顶
 - 下载：离线播放、左滑删除、封面与元数据本地保存
-- LX Music 数据同步（协议 v4）：AES-128-ECB + RSA-OAEP 认证，WebSocket 同步自定义歌单
-  - 一键「开始同步」：本机没有歌单时直接拉取远端；本机已有歌单时与远端合并（同名单曲去重）后同步回服务器
+- LX Music 数据同步（协议 v4）：AES-128-ECB + RSA-OAEP 认证，WebSocket 同步自定义歌单，超过 1KB 的消息按 LX 约定 gzip 压缩
+  - 一键「开始同步」：使用 LX 的 `merge_remote_local` 模式，由服务端合并本机/远端歌单（本机优先、按歌曲 ID 去重），客户端接收合并结果
 - 迷你播放条、播放结束自动下一首、播放地址缓存
 - 统一的全局 tips / 确认框：居中偏上显示，所有提示与二次确认（删除全部下载、移除歌单等）共用
 - 全局收起输入法：滑动任意列表或点击输入框 / 键盘以外的区域自动收起键盘
@@ -267,7 +267,7 @@ SONORA/
 | 播放 | `AVPlayer` + `AVAudioSession(.playback)` + 后台音频 |
 | 系统集成 | `MPNowPlayingInfoCenter`、`MPRemoteCommandCenter`、`MPVolumeView`、`AVRoutePickerView` |
 | 搜索 | 各平台公开接口并发请求，按 `名称|歌手` 归一化去重后打分排序 |
-| 同步 | LX Music 同步协议 v4：`AES-128-ECB` 传输加密 + `RSA-OAEP(SHA1)` 握手，WebSocket 通道 |
+| 同步 | LX Music 同步协议 v4：`AES-128-ECB` 认证握手 + `RSA-OAEP(SHA1)`，WebSocket 通道，消息 gzip/`cg_` 压缩 |
 | 界面 | SwiftUI，iOS 26/27 液态玻璃 Tab、Apple Music 风格设计变量（`DesignSystem.swift`） |
 
 ---

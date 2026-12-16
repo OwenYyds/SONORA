@@ -103,7 +103,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 | `KaraokeLyricsView` | KaraokeLyricsView.swift | `UIViewRepresentable` 包装 CALayer 歌词；CADisplayLink 直接驱动逐字扫光与行滚动 |
 | `DownloadManager` | Models.swift | `records` / `pending` / `currentTrack` / `currentProgress` / `history`；`enqueue` / `retry` / `cancelPending` / `remove(ids:)` / `removeAll` / `clearHistory` / `isDownloaded` / `isDownloading` / `shareURL(for:)`；严格串行、进度节流 0.2s、<100KB 判失败 |
 | `PlaylistStore` | Models.swift | `playlists` / `create` / `rename` / `delete` / `add(_:to:)` / `add(_ tracks:to:)` / `removeTrack` / `replaceAll` / `tracks(in:)`；新建歌单与新加歌曲默认插入顶部；UserDefaults 持久化 |
-| `LXSyncManager` | Models.swift | LX Music 同步协议 v4：AES-128-ECB + RSA-OAEP 握手，WebSocket；`serverURL` / `password` / `isSyncing` / `status` / `startSync(store:)` |
+| `LXSyncManager` | Models.swift | LX Music 同步协议 v4：AES-128-ECB + RSA-OAEP 握手，WebSocket，`merge_remote_local` 服务端合并，消息 gzip/`cg_` 压缩；`serverURL` / `password` / `isSyncing` / `status` / `startSync(store:)` |
 | `MusicURLCache` | Models.swift | 播放地址内存缓存（清缓存/换音源时清空） |
 | `SavedTrack` | Models.swift | `MusicTrack` 的 Codable 形式（`payloadJSON` 字符串存 payload）；用于 `lx.lastPlayedTrack` 和 `lx.savedQueue` |
 | `CoverService` | SearchService.swift | 封面 URL 获取 + `NSCache` + `byPreparingForDisplay()` 后台解码；`coverURL(for:)` 对酷我按 rid 换取封面 |
@@ -304,7 +304,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 
 ### 同步（LX Music 协议 v4）
 
-`LXSyncManager.startSync(store:)`：AES-128-ECB 传输加密 + RSA-OAEP(SHA1) 握手，WebSocket；本机无歌单 → 拉取远端；已有歌单 → 合并（同名单曲去重）后回传。
+`LXSyncManager.startSync(store:)`：与 LX Music Desktop 协议对齐——AES-128-ECB 认证 + RSA-OAEP(SHA1) 握手，WebSocket 使用 message2call；`getEnabledFeatures` 返回 `list: { skipSnapshot: false }`；一键同步使用 `merge_remote_local`，由服务端合并本机/远端歌单（本机优先、按歌曲 ID 去重）并把合并结果回传客户端；超过 1KB 的消息按 LX `encodeData` 约定 gzip + `cg_` 前缀传输。`pull`/`push` 仍保留，分别映射 `overwrite_local_remote_full` / `overwrite_remote_local_full`。
 
 ### 全局提示 `Tips`
 
