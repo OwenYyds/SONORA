@@ -1225,20 +1225,27 @@ struct PlaylistsView: View {
                 }
             }
         }
-        .sheet(isPresented: $showNameEditor) {
-            PlaylistNameEditorView(
-                title: renameID == nil ? "新建歌单" : "修改歌单名称",
-                confirmTitle: renameID == nil ? "创建" : "保存",
-                initialName: nameInput,
-                originalName: renameID == nil ? nil : nameInput
-            ) { newName in
-                if let renameID {
-                    store.rename(renameID, name: newName)
-                } else {
-                    _ = store.create(name: newName)
-                }
+        .overlay {
+            if showNameEditor {
+                PlaylistNameEditorOverlay(
+                    title: renameID == nil ? "新建歌单" : "修改歌单名称",
+                    confirmTitle: renameID == nil ? "创建" : "保存",
+                    initialName: nameInput,
+                    originalName: renameID == nil ? nil : nameInput,
+                    onCancel: { showNameEditor = false },
+                    onSave: { newName in
+                        if let renameID {
+                            store.rename(renameID, name: newName)
+                        } else {
+                            _ = store.create(name: newName)
+                        }
+                        showNameEditor = false
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showNameEditor)
         .task {
             #if DEBUG
             if ProcessInfo.processInfo.environment["LX_AUTO_PLAY_PLAYLIST"] == "1",
@@ -1281,14 +1288,14 @@ struct PlaylistsView: View {
     }
 }
 
-/// 歌单名称编辑弹窗：比系统 alert 更适合输入，支持自动聚焦、清空、回车提交和空名称禁用。
-struct PlaylistNameEditorView: View {
+/// 歌单名称编辑浮层：固定在页面顶部，不占用底部输入法区域。
+struct PlaylistNameEditorOverlay: View {
     let title: String
     let confirmTitle: String
     let originalName: String?
+    let onCancel: () -> Void
     let onSave: (String) -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @FocusState private var isFocused: Bool
 
@@ -1297,11 +1304,13 @@ struct PlaylistNameEditorView: View {
         confirmTitle: String,
         initialName: String,
         originalName: String? = nil,
+        onCancel: @escaping () -> Void,
         onSave: @escaping (String) -> Void
     ) {
         self.title = title
         self.confirmTitle = confirmTitle
         self.originalName = originalName
+        self.onCancel = onCancel
         self.onSave = onSave
         _name = State(initialValue: initialName)
     }
@@ -1318,16 +1327,26 @@ struct PlaylistNameEditorView: View {
         return true
     }
 
-    private var subtitle: String {
-        originalName == nil ? "给歌单起一个容易识别的名字" : "输入新的歌单名称"
-    }
-
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(subtitle)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.22)
+                .ignoresSafeArea()
+                .onTapGesture { onCancel() }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Button("取消") { onCancel() }
+                        .font(.system(size: 16))
+                    Spacer(minLength: 0)
+                    Text(title)
+                        .font(.system(size: 17, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button(confirmTitle) { save() }
+                        .font(.system(size: 16, weight: .semibold))
+                        .disabled(!canSave)
+                }
+                .padding(.horizontal, 4)
 
                 HStack(spacing: 10) {
                     TextField("歌单名称", text: $name)
@@ -1359,27 +1378,20 @@ struct PlaylistNameEditorView: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Color(uiColor: .secondarySystemBackground))
                 )
-
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(confirmTitle) { save() }
-                        .fontWeight(.semibold)
-                        .disabled(!canSave)
-                }
-            }
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(.regularMaterial)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
         }
-        .presentationDetents([.height(210)])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(24)
         .task {
             try? await Task.sleep(nanoseconds: 120_000_000)
             isFocused = true
@@ -1390,7 +1402,6 @@ struct PlaylistNameEditorView: View {
         let value = trimmedName
         guard !value.isEmpty else { return }
         onSave(value)
-        dismiss()
     }
 }
 
@@ -1543,16 +1554,23 @@ struct PlaylistDetailView: View {
                 .accessibilityLabel("播放列表设置")
             }
         }
-        .sheet(isPresented: $showRename) {
-            PlaylistNameEditorView(
-                title: "修改歌单名称",
-                confirmTitle: "保存",
-                initialName: playlist?.name ?? renameName,
-                originalName: playlist?.name ?? renameName
-            ) { newName in
-                store.rename(playlistID, name: newName)
+        .overlay {
+            if showRename {
+                PlaylistNameEditorOverlay(
+                    title: "修改歌单名称",
+                    confirmTitle: "保存",
+                    initialName: playlist?.name ?? renameName,
+                    originalName: playlist?.name ?? renameName,
+                    onCancel: { showRename = false },
+                    onSave: { newName in
+                        store.rename(playlistID, name: newName)
+                        showRename = false
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showRename)
     }
 
     private var playlistSearchBar: some View {
