@@ -62,7 +62,11 @@ final class LXSourceRuntime: @unchecked Sendable {
 
     func musicURL(source: String, musicInfo: [String: Any], quality: String) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: AppError.message("音源已释放"))
+                    return
+                }
                 guard self.initInfo != nil, self.context != nil else {
                     continuation.resume(throwing: AppError.message("音源尚未加载完成"))
                     return
@@ -101,7 +105,11 @@ final class LXSourceRuntime: @unchecked Sendable {
     /// 请求歌词。返回音源 lyric action 的 data 对象（lyric / tlyric / rlyric / lxlyric）。
     func lyric(source: String, musicInfo: [String: Any]) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: AppError.message("音源已释放"))
+                    return
+                }
                 guard self.initInfo != nil, self.context != nil else {
                     continuation.resume(throwing: AppError.message("音源尚未加载完成"))
                     return
