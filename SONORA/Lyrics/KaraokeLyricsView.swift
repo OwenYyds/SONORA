@@ -630,6 +630,7 @@ private final class LyricLineNode {
         let container: CALayer
         let mask: CAGradientLayer
         let tokens: [Token]
+        let tokenLayers: [(token: Token, layer: CATextLayer)]
     }
 
     struct BaseToken {
@@ -654,6 +655,12 @@ private final class LyricLineNode {
     private let romanizationText: String?
     private let translationY: CGFloat
     private let romanizationY: CGFloat
+    private let backgroundFont: UIFont
+    private let backgroundHeight: CGFloat
+    private let backgroundText: String?
+    private let backgroundY: CGFloat
+    private let rubyFont: UIFont
+    private let rubyHeight: CGFloat
     private let crispContainer = CALayer()
     private let blurLayer = CALayer()
     private var blurImages: [CGImage] = []
@@ -662,6 +669,8 @@ private final class LyricLineNode {
     private var baseLayers: [BaseToken] = []
     private var translationLayer: CATextLayer?
     private var romanizationLayer: CATextLayer?
+    private var backgroundLayer: CATextLayer?
+    private var rubyLayers: [(layer: CATextLayer, text: String)] = []
     private var highlights: [Highlight] = []
     private var highlightRows: [HighlightRow] = []
     private var isActive = false
@@ -682,10 +691,16 @@ private final class LyricLineNode {
         self.blurTextColor = blurTextColor
         self.rowHeight = ceil(font.lineHeight) + 2
 
+        let rubyFont = UIFont.systemFont(ofSize: 10, weight: .regular)
+        let rubyHeight = ceil(rubyFont.lineHeight)
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let rubyAttributes: [NSAttributedString.Key: Any] = [.font: rubyFont]
         let normalizedWords = Self.splitLongWords(line.words, maxWidth: width, font: font)
-        let tokenWidths = normalizedWords.map { word in
-            max(1, ceil((word.text as NSString).size(withAttributes: attributes).width))
+        let tokenWidths = normalizedWords.map { word -> CGFloat in
+            let mainWidth = max(1, ceil((word.text as NSString).size(withAttributes: attributes).width))
+            let rubyText = word.ruby.map(\.text).joined(separator: " ")
+            let rubyWidth = rubyText.isEmpty ? 0 : ceil((rubyText as NSString).size(withAttributes: rubyAttributes).width)
+            return max(mainWidth, rubyWidth)
         }
         // 参考 AMLL 的 calcBalancedBreaks：动态规划让各行长度尽量均衡，
         // 并优先在标点/空格/CJK 词界换行，避免最后一行只剩一两个词。
@@ -696,30 +711,42 @@ private final class LyricLineNode {
         )
         let breakSet = Set(breaks)
 
+        // 先把词分成行，再按行决定 Ruby 顶部留白与对唱右对齐偏移。
+        var rowIndices: [[Int]] = []
+        var currentRow: [Int] = []
+        var currentRowWidth: CGFloat = 0
+        for index in normalizedWords.indices {
+            let tokenWidth = tokenWidths[index]
+            if !currentRow.isEmpty, breakSet.contains(index) || currentRowWidth + tokenWidth > width {
+                rowIndices.append(currentRow)
+                currentRow = []
+                currentRowWidth = 0
+            }
+            currentRow.append(index)
+            currentRowWidth += tokenWidth
+        }
+        if !currentRow.isEmpty { rowIndices.append(currentRow) }
+
         var rows: [Row] = []
         var tokens: [Token] = []
-        var rowTokens: [Token] = []
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-
-        for (index, word) in normalizedWords.enumerated() {
-            let text = word.text
-            let tokenWidth = tokenWidths[index]
-            if x > 0, breakSet.contains(index) || x + tokenWidth > width {
-                rows.append(Row(text: rowTokens.map(\.text).joined(), y: y, height: rowHeight))
-                rowTokens.removeAll(keepingCapacity: true)
-                x = 0
-                y += rowHeight + 2
+        var rowTop: CGFloat = 0
+        for indices in rowIndices {
+            let rowHasRuby = indices.contains { !normalizedWords[$0].ruby.isEmpty }
+            let mainY = rowTop + (rowHasRuby ? rubyHeight : 0)
+            let rowContentWidth = indices.reduce(CGFloat(0)) { $0 + tokenWidths[$1] }
+            let offset = line.isDuet ? max(0, width - rowContentWidth) : 0
+            var x = offset
+            for index in indices {
+                let word = normalizedWords[index]
+                let token = Token(text: word.text, word: word, x: x, y: mainY, width: tokenWidths[index])
+                tokens.append(token)
+                x += tokenWidths[index]
             }
-            let token = Token(text: text, word: word, x: x, y: y, width: tokenWidth)
-            rowTokens.append(token)
-            tokens.append(token)
-            x += tokenWidth
+            let rowHeightWithRuby = rowHeight + (rowHasRuby ? rubyHeight : 0)
+            rows.append(Row(text: indices.map { normalizedWords[$0].text }.joined(), y: rowTop, height: rowHeightWithRuby))
+            rowTop += rowHeightWithRuby + 2
         }
-        if !rowTokens.isEmpty {
-            rows.append(Row(text: rowTokens.map(\.text).joined(), y: y, height: rowHeight))
-        }
-        let rowsHeight = rows.isEmpty ? 0 : (y + rowHeight)
+        let rowsHeight = rows.isEmpty ? 0 : rowTop - 2
 
         let translation = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
         let translationText = (translation?.isEmpty ?? true) ? nil : translation
@@ -749,8 +776,44 @@ private final class LyricLineNode {
         } else {
             romanizationHeight = 0
         }
-        let translationY = rowsHeight + 4
-        let romanizationY = translationY + (translationText == nil ? 0 : translationHeight + 2)
+        let backgroundFont = UIFont.systemFont(ofSize: 18, weight: .medium)
+        let background = line.background?.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let backgroundText = (background?.isEmpty ?? true) ? nil : background
+        let backgroundHeight: CGFloat
+        if let backgroundText {
+            let rect = (backgroundText as NSString).boundingRect(
+                with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: backgroundFont],
+                context: nil
+            )
+            backgroundHeight = ceil(rect.height) + 2
+        } else {
+            backgroundHeight = 0
+        }
+
+        var cursorY = rowsHeight
+        let backgroundY: CGFloat
+        if backgroundText != nil {
+            backgroundY = cursorY + 2
+            cursorY = backgroundY + backgroundHeight
+        } else {
+            backgroundY = cursorY
+        }
+        let translationY: CGFloat
+        if translationText != nil {
+            translationY = cursorY + (backgroundText == nil ? 4 : 2)
+            cursorY = translationY + translationHeight
+        } else {
+            translationY = cursorY
+        }
+        let romanizationY: CGFloat
+        if romanizationText != nil {
+            romanizationY = cursorY + (translationText == nil ? (backgroundText == nil ? 4 : 2) : 2)
+            cursorY = romanizationY + romanizationHeight
+        } else {
+            romanizationY = cursorY
+        }
 
         self.rows = rows
         self.tokens = tokens
@@ -760,14 +823,14 @@ private final class LyricLineNode {
         self.romanizationHeight = romanizationHeight
         self.translationY = translationY
         self.romanizationY = romanizationY
+        self.backgroundFont = backgroundFont
+        self.backgroundHeight = backgroundHeight
+        self.backgroundText = backgroundText
+        self.backgroundY = backgroundY
+        self.rubyFont = rubyFont
+        self.rubyHeight = rubyHeight
         self.rowsHeight = rowsHeight
-        if romanizationText != nil {
-            self.height = romanizationY + romanizationHeight
-        } else if translationText != nil {
-            self.height = translationY + translationHeight
-        } else {
-            self.height = rowsHeight
-        }
+        self.height = cursorY
         self.usesContinuousHighlight = !normalizedWords.isEmpty && normalizedWords.allSatisfy { $0.isEstimated }
         self.container.masksToBounds = false
 
@@ -781,7 +844,7 @@ private final class LyricLineNode {
         crispContainer.frame = layerBounds
         container.addSublayer(crispContainer)
 
-        buildBaseLayers(rowsHeight: rowsHeight)
+        buildBaseLayers()
     }
 
     private static let breakPunctuation: Set<Character> = [
@@ -891,10 +954,11 @@ private final class LyricLineNode {
         return result
     }
 
-    private func buildBaseLayers(rowsHeight: CGFloat) {
+    private func buildBaseLayers() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let color = UIColor.label.withAlphaComponent(0.34)
+        let subLineAlignment: CATextLayerAlignmentMode = line.isDuet ? .right : .left
         // 基础文本也按 token 建层，和高亮层使用完全相同的 x/宽度，避免整行文本与逐字高亮错位。
         for token in tokens where !token.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let layer = CATextLayer()
@@ -909,8 +973,37 @@ private final class LyricLineNode {
             layer.alignmentMode = .left
             crispContainer.addSublayer(layer)
             baseLayers.append(BaseToken(token: token, layer: layer))
+
+            let rubyText = token.word.ruby.map(\.text).joined(separator: " ")
+            if !rubyText.isEmpty {
+                let rubyLayer = CATextLayer()
+                rubyLayer.string = NSAttributedString(string: rubyText, attributes: [
+                    .font: rubyFont,
+                    .foregroundColor: UIColor.label.withAlphaComponent(0.55),
+                ])
+                rubyLayer.frame = CGRect(x: token.x, y: token.y - rubyHeight, width: token.width, height: rubyHeight)
+                rubyLayer.contentsScale = contentsScale
+                rubyLayer.isWrapped = false
+                rubyLayer.truncationMode = .none
+                rubyLayer.alignmentMode = .center
+                crispContainer.addSublayer(rubyLayer)
+                rubyLayers.append((rubyLayer, rubyText))
+            }
         }
 
+        if let backgroundText {
+            let layer = CATextLayer()
+            layer.string = NSAttributedString(string: backgroundText, attributes: [
+                .font: backgroundFont,
+                .foregroundColor: UIColor.label.withAlphaComponent(0.55),
+            ])
+            layer.frame = CGRect(x: 0, y: backgroundY, width: width, height: backgroundHeight)
+            layer.contentsScale = contentsScale
+            layer.isWrapped = true
+            layer.alignmentMode = subLineAlignment
+            crispContainer.addSublayer(layer)
+            backgroundLayer = layer
+        }
         if let translationText {
             let layer = CATextLayer()
             layer.string = NSAttributedString(string: translationText, attributes: [
@@ -920,7 +1013,7 @@ private final class LyricLineNode {
             layer.frame = CGRect(x: 0, y: translationY, width: width, height: translationHeight)
             layer.contentsScale = contentsScale
             layer.isWrapped = true
-            layer.alignmentMode = .left
+            layer.alignmentMode = subLineAlignment
             crispContainer.addSublayer(layer)
             translationLayer = layer
         }
@@ -933,7 +1026,7 @@ private final class LyricLineNode {
             layer.frame = CGRect(x: 0, y: romanizationY, width: width, height: romanizationHeight)
             layer.contentsScale = contentsScale
             layer.isWrapped = true
-            layer.alignmentMode = .left
+            layer.alignmentMode = subLineAlignment
             crispContainer.addSublayer(layer)
             romanizationLayer = layer
         }
@@ -976,19 +1069,52 @@ private final class LyricLineNode {
                 .foregroundColor: UIColor.label.withAlphaComponent(active ? 0.68 : 0.32),
             ])
         }
+        for ruby in rubyLayers {
+            ruby.layer.string = NSAttributedString(string: ruby.text, attributes: [
+                .font: rubyFont,
+                .foregroundColor: UIColor.label.withAlphaComponent(active ? 0.72 : 0.36),
+            ])
+        }
+        if let backgroundLayer, let backgroundText {
+            backgroundLayer.string = NSAttributedString(string: backgroundText, attributes: [
+                .font: backgroundFont,
+                .foregroundColor: UIColor.label.withAlphaComponent(active ? 0.72 : 0.36),
+            ])
+        }
         if active {
             buildHighlights()
         } else {
             clearHighlights()
         }
         CATransaction.commit()
+
+        if active {
+            // 暗层基础文本与亮层高亮交叉淡入，避免当前行切换时高亮突然出现。
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.22)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            highlightRows.forEach { $0.container.opacity = 1 }
+            highlights.forEach { $0.layer.opacity = 1 }
+            CATransaction.commit()
+        }
     }
 
     private func clearHighlights() {
-        highlightRows.forEach { $0.container.removeFromSuperlayer() }
+        let rows = highlightRows
+        let layers = highlights
         highlightRows.removeAll()
-        highlights.forEach { $0.layer.removeFromSuperlayer() }
         highlights.removeAll()
+        guard !rows.isEmpty || !layers.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.18)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeIn))
+        CATransaction.setCompletionBlock {
+            rows.forEach { $0.container.removeFromSuperlayer() }
+            layers.forEach { $0.layer.removeFromSuperlayer() }
+        }
+        rows.forEach { $0.container.opacity = 0 }
+        layers.forEach { $0.layer.opacity = 0 }
+        CATransaction.commit()
     }
 
     private func buildHighlights() {
@@ -1002,6 +1128,8 @@ private final class LyricLineNode {
                 let rowContainer = CALayer()
                 rowContainer.frame = CGRect(x: 0, y: rowY, width: width, height: rowHeight)
                 rowContainer.masksToBounds = false
+                rowContainer.opacity = 0
+                var tokenLayers: [(token: Token, layer: CATextLayer)] = []
 
                 for token in rowTokens {
                     let layer = CATextLayer()
@@ -1015,6 +1143,7 @@ private final class LyricLineNode {
                     layer.truncationMode = .none
                     layer.alignmentMode = .left
                     rowContainer.addSublayer(layer)
+                    tokenLayers.append((token: token, layer: layer))
                 }
 
                 let mask = CAGradientLayer()
@@ -1030,7 +1159,7 @@ private final class LyricLineNode {
                 rowContainer.mask = mask
 
                 crispContainer.addSublayer(rowContainer)
-                highlightRows.append(HighlightRow(container: rowContainer, mask: mask, tokens: rowTokens))
+                highlightRows.append(HighlightRow(container: rowContainer, mask: mask, tokens: rowTokens, tokenLayers: tokenLayers))
             }
             return
         }
@@ -1047,6 +1176,7 @@ private final class LyricLineNode {
             layer.isWrapped = false
             layer.truncationMode = .none
             layer.alignmentMode = .left
+            layer.opacity = 0
 
             let mask = CAGradientLayer()
             mask.frame = layer.bounds
@@ -1096,6 +1226,27 @@ private final class LyricLineNode {
             for token in tokens where !token.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 NSAttributedString(string: token.text, attributes: baseAttributes)
                     .draw(at: CGPoint(x: token.x, y: token.y))
+                let rubyText = token.word.ruby.map(\.text).joined(separator: " ")
+                if !rubyText.isEmpty {
+                    let rubyAttributes: [NSAttributedString.Key: Any] = [
+                        .font: rubyFont,
+                        .foregroundColor: blurTextColor.withAlphaComponent(0.46),
+                    ]
+                    NSAttributedString(string: rubyText, attributes: rubyAttributes)
+                        .draw(at: CGPoint(x: token.x, y: token.y - rubyHeight))
+                }
+            }
+            if let backgroundText {
+                let backgroundAttributes: [NSAttributedString.Key: Any] = [
+                    .font: backgroundFont,
+                    .foregroundColor: blurTextColor.withAlphaComponent(0.50),
+                ]
+                NSAttributedString(string: backgroundText, attributes: backgroundAttributes)
+                    .draw(
+                        with: CGRect(x: 0, y: backgroundY, width: width, height: backgroundHeight),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        context: nil
+                    )
             }
             if let translationText {
                 let translationAttributes: [NSAttributedString.Key: Any] = [
@@ -1159,6 +1310,25 @@ private final class LyricLineNode {
         if !isActive { applyCurrentVisibility() }
     }
 
+    private func applyEmphasis(to layer: CATextLayer, token: Token, time: Double) {
+        let start = token.word.start
+        let end = token.word.end
+        let duration = max(0.01, end - start)
+        let progress = min(max((time - start) / duration, 0), 1)
+        let isActive = time >= start && time <= end
+        let isLong = duration >= 0.8
+        let envelope = isActive ? sin(Double.pi * progress) : 0
+        let scale = 1 + CGFloat((isLong ? 0.045 : 0.015) * envelope)
+        let lift = CGFloat((isLong ? 2.2 : 0.8) * envelope)
+        var transform = CATransform3DMakeScale(scale, scale, 1)
+        transform = CATransform3DTranslate(transform, 0, -lift, 0)
+        layer.transform = transform
+        layer.shadowColor = UIColor.label.cgColor
+        layer.shadowOffset = .zero
+        layer.shadowOpacity = Float((isLong ? 0.55 : 0.25) * envelope)
+        layer.shadowRadius = CGFloat((isLong ? 8 : 3) * envelope)
+    }
+
     func update(time: Double) {
         guard isActive else { return }
         CATransaction.begin()
@@ -1167,20 +1337,14 @@ private final class LyricLineNode {
         if usesContinuousHighlight {
             for row in highlightRows {
                 var front: CGFloat = 0
-                var activeToken: Token?
-                var activeProgress: Double = 0
                 for token in row.tokens {
                     if time <= token.word.start {
                         front = token.x
-                        activeToken = token
-                        activeProgress = 0
                         break
                     } else if time < token.word.end {
                         let duration = max(0.01, token.word.end - token.word.start)
                         let progress = min(max((time - token.word.start) / duration, 0), 1)
                         front = token.x + token.width * CGFloat(progress)
-                        activeToken = token
-                        activeProgress = progress
                         break
                     } else {
                         front = token.x + token.width
@@ -1188,7 +1352,6 @@ private final class LyricLineNode {
                 }
                 if let last = row.tokens.last, time >= last.word.end {
                     front = width
-                    activeToken = nil
                 }
 
                 let p = min(max(front / max(1, width), 0), 1)
@@ -1203,13 +1366,10 @@ private final class LyricLineNode {
                         NSNumber(value: Double(min(1, p + continuousFeather))),
                     ]
                 }
-
-                // 长音轻微放大，保持和逐字模式一致的呼吸感。
-                let duration = activeToken.map { $0.word.end - $0.word.start } ?? 0
-                let isLongNote = duration >= 1.2
-                let envelope = isLongNote ? sin(Double.pi * activeProgress) : 0
-                let scale = 1 + 0.025 * CGFloat(envelope)
-                row.container.transform = CATransform3DMakeScale(scale, scale, 1)
+                row.container.transform = CATransform3DIdentity
+                for entry in row.tokenLayers {
+                    applyEmphasis(to: entry.layer, token: entry.token, time: time)
+                }
             }
         } else {
             for highlight in highlights {
@@ -1226,16 +1386,7 @@ private final class LyricLineNode {
                     let featherEnd = min(1, progress + Double(feather))
                     highlight.mask.locations = [0, p, NSNumber(value: featherEnd)]
                 }
-
-                // 长音节：扫光中段轻微放大 + 轮廓外光，结束后自动回落。
-                let isLongNote = duration >= 1.2
-                let envelope = isLongNote ? sin(Double.pi * progress) : 0
-                let scale = 1 + 0.045 * CGFloat(envelope)
-                highlight.layer.transform = CATransform3DMakeScale(scale, scale, 1)
-                highlight.layer.shadowColor = UIColor.label.cgColor
-                highlight.layer.shadowOffset = .zero
-                highlight.layer.shadowOpacity = Float(0.65 * envelope)
-                highlight.layer.shadowRadius = CGFloat(4 + 7 * envelope)
+                applyEmphasis(to: highlight.layer, token: highlight.token, time: time)
             }
         }
         CATransaction.commit()
