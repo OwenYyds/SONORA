@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import QuartzCore
+import CoreImage
 
 /// P0 歌词视图：UIKit + Core Animation。
 /// 只用 SwiftUI 承载一个叶子 UIView，播放时间由 CADisplayLink 直接驱动 CALayer，
@@ -66,6 +67,7 @@ final class KaraokeLyricsUIView: UIView {
     private var lastPlaying = false
     private var layoutWidth: CGFloat = 0
     private var layoutHeight: CGFloat = 0
+    private var blurToken = UUID()
 
     private let horizontalInset: CGFloat = 20
     private let lineSpacing: CGFloat = 18
@@ -73,6 +75,11 @@ final class KaraokeLyricsUIView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: KaraokeLyricsUIView, previous: UITraitCollection) in
+            guard view.traitCollection.userInterfaceStyle != previous.userInterfaceStyle,
+                  view.document != nil else { return }
+            view.rebuild()
+        }
         backgroundColor = .clear
         // UIScrollView 自己会裁剪内容；外层不再重复裁剪，避免全屏转场时触发额外离屏合成。
         clipsToBounds = false
@@ -255,6 +262,7 @@ final class KaraokeLyricsUIView: UIView {
         let font = UIFont.systemFont(ofSize: 24, weight: .semibold)
         let translationFont = UIFont.systemFont(ofSize: 15, weight: .regular)
         let contentsScale = max(1, traitCollection.displayScale)
+        let blurTextColor = UIColor.label.resolvedColor(with: traitCollection)
 
         var y: CGFloat = 0
         for line in document.lines {
@@ -263,7 +271,8 @@ final class KaraokeLyricsUIView: UIView {
                 width: width,
                 font: font,
                 translationFont: translationFont,
-                contentsScale: contentsScale
+                contentsScale: contentsScale,
+                blurTextColor: blurTextColor
             )
             node.container.frame = CGRect(x: horizontalInset, y: y, width: width, height: node.height)
             contentView.layer.addSublayer(node.container)
@@ -276,6 +285,21 @@ final class KaraokeLyricsUIView: UIView {
         activeIndex = -1
         lastTime = -1
         sync(force: true)
+
+        // 在后台批量生成每行的高斯模糊快照，完成后回到主线程挂到 blurLayer。
+        blurToken = UUID()
+        let token = blurToken
+        let nodes = lineNodes
+        let view = self
+        Task.detached(priority: .utility) {
+            for node in nodes {
+                guard let image = node.makeBlurredImage() else { continue }
+                await MainActor.run {
+                    guard view.blurToken == token else { return }
+                    node.applyBlurImage(image)
+                }
+            }
+        }
     }
 
     // MARK: - Playback sync
@@ -438,6 +462,9 @@ private final class LyricLineNode {
     private let rowHeight: CGFloat
     private let translationHeight: CGFloat
     private let translationText: String?
+    private let crispContainer = CALayer()
+    private let blurLayer = CALayer()
+    private var hasBlurImage = false
     private var baseLayers: [BaseToken] = []
     private var translationLayer: CATextLayer?
     private var highlights: [Highlight] = []
@@ -447,13 +474,17 @@ private final class LyricLineNode {
     private let feather: CGFloat = 0.10
     private let continuousFeather: CGFloat = 0.07
     private let usesContinuousHighlight: Bool
+    private let blurTextColor: UIColor
+    private let rowsHeight: CGFloat
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    init(line: LyricLine, width: CGFloat, font: UIFont, translationFont: UIFont, contentsScale: CGFloat) {
+    init(line: LyricLine, width: CGFloat, font: UIFont, translationFont: UIFont, contentsScale: CGFloat, blurTextColor: UIColor) {
         self.line = line
         self.width = width
         self.font = font
         self.translationFont = translationFont
         self.contentsScale = contentsScale
+        self.blurTextColor = blurTextColor
         self.rowHeight = ceil(font.lineHeight) + 2
 
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
@@ -503,9 +534,19 @@ private final class LyricLineNode {
         self.tokens = tokens
         self.translationText = translationText
         self.translationHeight = translationHeight
+        self.rowsHeight = rowsHeight
         self.height = rowsHeight + (translationText == nil ? 0 : 4 + translationHeight)
         self.usesContinuousHighlight = !normalizedWords.isEmpty && normalizedWords.allSatisfy { $0.isEstimated }
         self.container.masksToBounds = false
+
+        let layerBounds = CGRect(x: 0, y: 0, width: width, height: height)
+        blurLayer.frame = layerBounds
+        blurLayer.contentsGravity = .resize
+        blurLayer.contentsScale = contentsScale
+        blurLayer.isHidden = true
+        container.addSublayer(blurLayer)
+        crispContainer.frame = layerBounds
+        container.addSublayer(crispContainer)
 
         buildBaseLayers(rowsHeight: rowsHeight)
     }
@@ -561,7 +602,7 @@ private final class LyricLineNode {
             layer.isWrapped = false
             layer.truncationMode = .none
             layer.alignmentMode = .left
-            container.addSublayer(layer)
+            crispContainer.addSublayer(layer)
             baseLayers.append(BaseToken(token: token, layer: layer))
         }
 
@@ -575,7 +616,7 @@ private final class LyricLineNode {
             layer.contentsScale = contentsScale
             layer.isWrapped = true
             layer.alignmentMode = .left
-            container.addSublayer(layer)
+            crispContainer.addSublayer(layer)
             translationLayer = layer
         }
         CATransaction.commit()
@@ -589,6 +630,13 @@ private final class LyricLineNode {
         container.transform = active
             ? CATransform3DMakeScale(1.035, 1.035, 1)
             : CATransform3DIdentity
+        if active {
+            blurLayer.isHidden = true
+            crispContainer.isHidden = false
+        } else {
+            crispContainer.isHidden = hasBlurImage
+            blurLayer.isHidden = !hasBlurImage
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -658,7 +706,7 @@ private final class LyricLineNode {
                 mask.endPoint = CGPoint(x: 1, y: 0.5)
                 rowContainer.mask = mask
 
-                container.addSublayer(rowContainer)
+                crispContainer.addSublayer(rowContainer)
                 highlightRows.append(HighlightRow(container: rowContainer, mask: mask, tokens: rowTokens))
             }
             return
@@ -689,8 +737,58 @@ private final class LyricLineNode {
             mask.endPoint = CGPoint(x: 1, y: 0.5)
             layer.mask = mask
 
-            container.addSublayer(layer)
+            crispContainer.addSublayer(layer)
             highlights.append(Highlight(token: token, layer: layer, mask: mask))
+        }
+    }
+
+    /// 在后台线程生成真实高斯模糊快照；只使用不可变文本数据，不触碰 CALayer。
+    func makeBlurredImage() -> CGImage? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = contentsScale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let image = renderer.image { _ in
+            let baseAttributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: blurTextColor.withAlphaComponent(0.60),
+            ]
+            for token in tokens where !token.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                NSAttributedString(string: token.text, attributes: baseAttributes)
+                    .draw(at: CGPoint(x: token.x, y: token.y))
+            }
+            if let translationText {
+                let translationAttributes: [NSAttributedString.Key: Any] = [
+                    .font: translationFont,
+                    .foregroundColor: blurTextColor.withAlphaComponent(0.50),
+                ]
+                NSAttributedString(string: translationText, attributes: translationAttributes)
+                    .draw(
+                        with: CGRect(x: 0, y: rowsHeight + 4, width: width, height: translationHeight),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        context: nil
+                    )
+            }
+        }
+        guard let cgImage = image.cgImage else { return nil }
+        let ciImage = CIImage(cgImage: cgImage)
+        // CIImage 坐标是像素：2pt 的模糊在 3x 屏上对应 sigma=6。
+        let sigma = max(1.5, contentsScale * 2.0)
+        let blurred = ciImage.clampedToExtent()
+            .applyingGaussianBlur(sigma: sigma)
+            .cropped(to: ciImage.extent)
+        return Self.ciContext.createCGImage(blurred, from: blurred.extent)
+    }
+
+    func applyBlurImage(_ image: CGImage) {
+        blurLayer.contents = image
+        hasBlurImage = true
+        if isActive {
+            blurLayer.isHidden = true
+            crispContainer.isHidden = false
+        } else {
+            blurLayer.isHidden = false
+            crispContainer.isHidden = true
         }
     }
 
