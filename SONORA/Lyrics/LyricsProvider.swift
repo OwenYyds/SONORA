@@ -86,8 +86,20 @@ enum LyricProvider {
             do {
                 let payload = try await source.lyric(for: track)
                 if let lyric = payload["lyric"] as? String, !lyric.isEmpty {
+                    var merged = payload
+                    // 部分 LX 音源只返回主歌词/翻译；网易云曲目直接按 ID 补齐音译，避免额外搜索。
+                    let hasRomanization = !((merged["rlyric"] as? String) ?? "").isEmpty
+                        || !((merged["romalrc"] as? String) ?? "").isEmpty
+                    if track.platform == .wy, !hasRomanization,
+                       let extra = try? await neteaseLyricByID(songmid: track.songmid) {
+                        for key in ["tlyric", "romalrc"] {
+                            if ((merged[key] as? String) ?? "").isEmpty, let value = extra[key] as? String, !value.isEmpty {
+                                merged[key] = value
+                            }
+                        }
+                    }
                     DebugLog.write("[LYRIC] source \(track.platform.rawValue)")
-                    return payload
+                    return merged
                 }
                 if let word = payload["lxlyric"] as? String, !word.isEmpty {
                     DebugLog.write("[LYRIC] source lxlyric \(track.platform.rawValue)")
@@ -224,6 +236,34 @@ enum LyricProvider {
     }
 
     // MARK: 网易云兜底
+
+    private static func neteaseLyricByID(songmid: String) async throws -> [String: Any] {
+        guard !songmid.isEmpty else { throw AppError.message("暂无歌词") }
+        var components = URLComponents(string: "https://music.163.com/api/song/lyric")
+        components?.queryItems = [
+            URLQueryItem(name: "id", value: songmid),
+            URLQueryItem(name: "lv", value: "1"),
+            URLQueryItem(name: "kv", value: "1"),
+            URLQueryItem(name: "tv", value: "-1"),
+            URLQueryItem(name: "rv", value: "1"),
+        ]
+        guard let url = components?.url,
+              let data = try? await request(url, headers: ["Referer": "https://music.163.com/"]),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw AppError.message("暂无歌词")
+        }
+        var payload: [String: Any] = [:]
+        if let lyric = (root["lrc"] as? [String: Any])?["lyric"] as? String, !lyric.isEmpty {
+            payload["lyric"] = lyric
+        }
+        if let translation = (root["tlyric"] as? [String: Any])?["lyric"] as? String, !translation.isEmpty {
+            payload["tlyric"] = translation
+        }
+        if let romanization = (root["romalrc"] as? [String: Any])?["lyric"] as? String, !romanization.isEmpty {
+            payload["romalrc"] = romanization
+        }
+        return payload
+    }
 
     private static func neteaseLyric(track: MusicTrack) async throws -> [String: Any] {
         let candidates = try await SearchService.shared.search(
