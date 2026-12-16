@@ -414,6 +414,11 @@ final class KaraokeLyricsUIView: UIView {
         }
     }
 
+    private func smoothstep(_ value: Double) -> Double {
+        let x = min(max(value, 0), 1)
+        return x * x * (3 - 2 * x)
+    }
+
     private func updateInterludeDots(time: Double, document: LyricsDocument) {
         guard activeIndex >= 0,
               activeIndex < document.lines.count,
@@ -424,20 +429,69 @@ final class KaraokeLyricsUIView: UIView {
         }
         let current = document.lines[activeIndex]
         let next = document.lines[activeIndex + 1]
-        // 只在真实间奏（句尾到下一句之间超过 2 秒）显示三点呼吸指示。
-        guard time > current.end, next.start - time > 2.0 else {
+        // 保留现有 2 秒阈值，避免短间奏也出现三点；动画形态参考 AMLL 的扩散/呼吸/收束。
+        guard time > current.end, next.start - current.end > 2.0 else {
             interludeDotsLayer.opacity = 0
             return
         }
+
+        let interludeDuration = max(0.01, next.start - current.end)
+        let currentDuration = max(0, time - current.end)
+        let remaining = max(0, next.start - time)
+        let breathePeriod = max(0.8, min(2.0, interludeDuration / ceil(interludeDuration / 2.0)))
+        let breatheProgress = currentDuration.truncatingRemainder(dividingBy: breathePeriod) / breathePeriod
+        let breathe = 0.5 + 0.5 * sin(2 * Double.pi * breatheProgress - Double.pi / 2)
+
+        var scale = 0.90 + 0.15 * breathe
+        var spreadEm = -0.03 + 0.11 * breathe
+        var globalOpacity = 1.0
+        if currentDuration < 0.5 {
+            globalOpacity = 0
+        } else if currentDuration < 1.0 {
+            globalOpacity = (currentDuration - 0.5) / 0.5
+        }
+
+        // 退出阶段：先展开并短暂停留，再收束淡出，避免间奏结束时突然消失。
+        let exitDuration = 0.82
+        if remaining < exitDuration {
+            let exitElapsed = exitDuration - remaining
+            let expansionDuration = 0.46
+            let holdDuration = 0.10
+            let collapseDuration = 0.26
+            if exitElapsed < expansionDuration {
+                let t = smoothstep(exitElapsed / expansionDuration)
+                spreadEm = spreadEm + (0.192 - spreadEm) * t
+                scale *= 1 + 0.05 * t
+            } else if exitElapsed < expansionDuration + holdDuration {
+                spreadEm = 0.192
+                scale *= 1.05
+            } else {
+                let t = smoothstep((exitElapsed - expansionDuration - holdDuration) / collapseDuration)
+                spreadEm = 0.192 + (-0.09 - 0.192) * t
+                scale *= 1 - t
+                globalOpacity *= 1 - t
+            }
+        }
+
+        let dotsDuration = max(0.1, interludeDuration - 0.75)
+        func dotOpacity(_ index: Int) -> Double {
+            let elapsed = currentDuration - dotsDuration * Double(index) / 3.0
+            return min(1, max(0.25, elapsed * 3.0 / dotsDuration * 0.75))
+        }
+
         let node = lineNodes[activeIndex]
         interludeDotsLayer.frame = CGRect(x: horizontalInset, y: node.container.frame.maxY + 4, width: 42, height: 8)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        interludeDotsLayer.transform = CATransform3DMakeScale(CGFloat(scale), CGFloat(scale), 1)
+        interludeDotsLayer.opacity = Float(globalOpacity)
+        let spread = CGFloat(spreadEm) * 24
+        interludeDotLayers[0].transform = CATransform3DMakeTranslation(-spread, 0, 0)
+        interludeDotLayers[1].transform = CATransform3DIdentity
+        interludeDotLayers[2].transform = CATransform3DMakeTranslation(spread, 0, 0)
         for (index, dot) in interludeDotLayers.enumerated() {
-            let wave = 0.5 + 0.5 * sin(time * 5.0 - Double(index) * 0.7)
-            dot.opacity = Float(0.35 + 0.65 * wave)
+            dot.opacity = Float(dotOpacity(index))
         }
-        interludeDotsLayer.opacity = 1
         CATransaction.commit()
     }
 

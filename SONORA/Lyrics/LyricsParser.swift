@@ -78,9 +78,14 @@ enum LyricsParser {
                 lineEnd = explicitEnd
             } else if let nextStart, nextStart > raw.start {
                 // 普通句子默认唱到下一句开始，保证整行扫光连续；
-                // 只有明显长间奏才提前收句，把空隙留给间奏三点。
+                // 明显长间奏（>4.5s）提前收句，并至少留 2.1s 给间奏三点。
                 let gap = nextStart - raw.start
-                lineEnd = gap > estimatedDuration + 2.0 ? estimatedEnd : nextStart
+                if gap > 4.5 {
+                    let reserve = min(2.6, max(2.1, gap * 0.35))
+                    lineEnd = max(raw.start + 1.0, min(estimatedEnd, nextStart - reserve))
+                } else {
+                    lineEnd = nextStart
+                }
             } else {
                 // 最后一句不要无限拉到歌曲结束。
                 lineEnd = min(duration ?? estimatedEnd, estimatedEnd)

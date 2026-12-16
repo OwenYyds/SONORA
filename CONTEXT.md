@@ -23,7 +23,7 @@
 
 - **歌词 P0/P1/P2 已实现主要能力**：旧 Metal 歌词引擎（`SONORA/Stage/Metal/`，14 个文件）已删除（commit `3b114dc`），不要恢复；当前使用 `SONORA/Lyrics/` 下的 Core Animation 逐字歌词 + 静态快照转场。
   - 已支持 LRC / 增强 LRC / YRC / 基础 TTML 解析；LX 音源 `lyric` action 与酷我/酷狗/网易云兜底已恢复。
-  - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。LRC 行级歌词改为整行连续扫光（不再在每个字/词边界出现暗缝），基础文本与高亮按同一 token 坐标建层；普通句子唱到下一句开始，只有明显长间奏才提前收句；非当前行在后台生成真实 `CIGaussianBlur` 快照，当前行保持清晰。
+  - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。LRC 行级歌词改为整行连续扫光（不再在每个字/词边界出现暗缝），基础文本与高亮按同一 token 坐标建层；普通句子唱到下一句开始，明显长间奏（>4.5s）提前收句并至少留 2.1s 给间奏三点；非当前行在后台生成 3 档 1x 真实 `CIGaussianBlur` 快照，按距当前行距离分级模糊，手动滚动时临时恢复清晰；手动滚动暂停自动跟随，结束后 500ms 恢复；滚动弹簧按行间隔/Seek/间奏动态调整；间奏三点带扩散、呼吸、收束淡出。
   - 转场优化：播放页本身为全屏页面（背景覆盖状态栏和底部 Tab 栏，内容通过 `topSafeAreaInset` 避开状态栏）；外层 shell 以 mini player 胶囊矩形为起点/终点，在 mini player 与全屏之间缩放/裁剪展开与收起；播放页内容在 shell 内轻微缩放 + 淡入淡出，待播清单与播放页同层级整体移动；收起时 shell 底部的 mini player 快照淡入，同时通过 `hidesMiniPlayer` 隐藏真实 mini player，动画结束后隐藏 shell 并同一帧恢复真实 mini player；播放页内容与快照的淡出/淡入时间错开，避免末尾重影（参考 GlowMusic 的 snapshot handoff，不再做 mini player 抖动/回弹，也不会两层重叠）。歌词始终使用同一 CALayer 视图（不切快照），动画前先同步当前行；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
   - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 4 个径向柔焦光斑，bass/lowMid/highMid/treble 各自驱动缩放与透明度，快起慢落包络 + 中心低频脉冲；无封面时用渐变兜底）；不使用节拍环/闪白；能量归一化使用 sqrt 保留动态范围，并降低浅色 scrim 让律动可见。
   - 稳定性/性能：`LyricsController` 增加已解析歌词 LRU；歌词/背景 DisplayLink 使用弱代理；`PlaybackCoordinator` 用 generation token 丢弃过期异步兜底；播放器旧 item 回调做当前 item 校验；下载/歌单批量删除只落盘一次；媒体库快照缓存键覆盖歌曲顺序与下载元数据。
