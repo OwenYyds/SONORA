@@ -9,6 +9,13 @@ final class PlayerPresentationModel: ObservableObject {
     @Published var miniPlayerFrame: CGRect = .zero
     /// Zoom 转场期间隐藏真实 mini player，避免和 shell 内的 mini player 快照重叠。
     @Published var hidesMiniPlayer = false
+    /// 系统底部配件当前是否为折叠的 inline 形态；快照需要复用同一套紧凑布局。
+    @Published var miniPlayerIsCompact = false
+
+    func updateMiniPlayerCompact(_ compact: Bool) {
+        guard compact != miniPlayerIsCompact else { return }
+        miniPlayerIsCompact = compact
+    }
 
     func updateMiniPlayerFrame(_ frame: CGRect) {
         guard frame.height > 1, abs(frame.minY - miniPlayerFrame.minY) > 0.5 || abs(frame.height - miniPlayerFrame.height) > 0.5 else { return }
@@ -68,6 +75,9 @@ struct ContentView: View {
                 namespace: playerNamespace,
                 onFrameChange: { frame in
                     playerPresentation.updateMiniPlayerFrame(frame)
+                },
+                onCompactChange: { compact in
+                    playerPresentation.updateMiniPlayerCompact(compact)
                 }
             )
         }
@@ -353,7 +363,11 @@ private struct PlayerOverlayShell: View {
                 )
 
             if let track {
-                MiniPlayerSnapshotView(player: player, track: track)
+                MiniPlayerSnapshotView(
+                    player: player,
+                    track: track,
+                    isCompact: presentation.miniPlayerIsCompact
+                )
                     .frame(width: snapshotSize.width, height: snapshotSize.height)
                     .position(x: snapshotCenter.x, y: snapshotCenter.y)
                     .opacity(shellExpanded ? 0 : 1)
@@ -405,31 +419,38 @@ private struct PlayerOverlayShell: View {
 private struct MiniPlayerSnapshotView: View {
     @ObservedObject var player: PlayerEngine
     let track: MusicTrack
+    let isCompact: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
-            TrackCover(track: track, size: 36, cornerRadius: 8)
+        HStack(spacing: isCompact ? 8 : 10) {
+            TrackCover(
+                track: track,
+                size: isCompact ? 30 : 36,
+                cornerRadius: isCompact ? 7 : 8
+            )
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(track.name)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: isCompact ? 13 : 15, weight: .semibold))
                     .lineLimit(1)
                 Text(track.singer)
-                    .font(.system(size: 12))
+                    .font(.system(size: isCompact ? 11 : 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
             Spacer(minLength: 4)
 
-            // 必须和 MiniPlayerAccessoryView 的右侧按钮组保持一致：外层间距 10，按钮之间 4。
-            HStack(spacing: 4) {
+            // 与 MiniPlayerAccessoryView 保持完全一致的按钮组与紧凑态布局。
+            HStack(spacing: isCompact ? 2 : 4) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 36, height: 36)
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 36, height: 36)
+                    .font(.system(size: isCompact ? 16 : 17, weight: .semibold))
+                    .frame(width: isCompact ? 32 : 36, height: isCompact ? 32 : 36)
+                if !isCompact {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 36, height: 36)
+                }
             }
             .foregroundStyle(.primary)
         }

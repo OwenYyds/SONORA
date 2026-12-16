@@ -11,6 +11,7 @@ struct MiniPlayerAccessoryView: View {
     var isHidden: Bool = false
     var namespace: Namespace.ID
     var onFrameChange: ((CGRect) -> Void)? = nil
+    var onCompactChange: ((Bool) -> Void)? = nil
 
     private var isCompact: Bool { placement == .inline }
 
@@ -84,6 +85,10 @@ struct MiniPlayerAccessoryView: View {
                         }
                 }
             )
+            .onAppear { onCompactChange?(isCompact) }
+            .onChange(of: isCompact) { _, compact in
+                onCompactChange?(compact)
+            }
         }
     }
 }
