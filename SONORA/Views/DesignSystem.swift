@@ -204,6 +204,10 @@ struct ShareSongButton: View {
                 TipCenter.shared.show("正在准备分享…", symbol: "square.and.arrow.up", tint: .blue)
                 Task {
                     let url = await downloads.prepareShareURL(for: track, source: sources)
+                    if url != nil {
+                        // 等待菜单完全关闭，避免根视图 Sheet 被菜单关闭流程带走。
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                    }
                     await MainActor.run {
                         isPreparing = false
                         if let url {
