@@ -1225,16 +1225,19 @@ struct PlaylistsView: View {
                 }
             }
         }
-        .alert(renameID == nil ? "新建歌单" : "修改歌单名称", isPresented: $showNameEditor) {
-            TextField("歌单名称", text: $nameInput)
-            Button(renameID == nil ? "创建" : "保存") {
+        .sheet(isPresented: $showNameEditor) {
+            PlaylistNameEditorView(
+                title: renameID == nil ? "新建歌单" : "修改歌单名称",
+                confirmTitle: renameID == nil ? "创建" : "保存",
+                initialName: nameInput,
+                originalName: renameID == nil ? nil : nameInput
+            ) { newName in
                 if let renameID {
-                    store.rename(renameID, name: nameInput)
+                    store.rename(renameID, name: newName)
                 } else {
-                    _ = store.create(name: nameInput)
+                    _ = store.create(name: newName)
                 }
             }
-            Button("取消", role: .cancel) {}
         }
         .task {
             #if DEBUG
@@ -1275,6 +1278,119 @@ struct PlaylistsView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// 歌单名称编辑弹窗：比系统 alert 更适合输入，支持自动聚焦、清空、回车提交和空名称禁用。
+struct PlaylistNameEditorView: View {
+    let title: String
+    let confirmTitle: String
+    let originalName: String?
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @FocusState private var isFocused: Bool
+
+    init(
+        title: String,
+        confirmTitle: String,
+        initialName: String,
+        originalName: String? = nil,
+        onSave: @escaping (String) -> Void
+    ) {
+        self.title = title
+        self.confirmTitle = confirmTitle
+        self.originalName = originalName
+        self.onSave = onSave
+        _name = State(initialValue: initialName)
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSave: Bool {
+        guard !trimmedName.isEmpty else { return false }
+        if let originalName {
+            return trimmedName != originalName.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return true
+    }
+
+    private var subtitle: String {
+        originalName == nil ? "给歌单起一个容易识别的名字" : "输入新的歌单名称"
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(subtitle)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    TextField("歌单名称", text: $name)
+                        .font(.system(size: 17))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .focused($isFocused)
+                        .onSubmit {
+                            if canSave { save() }
+                        }
+
+                    if !name.isEmpty {
+                        Button {
+                            name = ""
+                            isFocused = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 17))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空名称")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 48)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemBackground))
+                )
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(confirmTitle) { save() }
+                        .fontWeight(.semibold)
+                        .disabled(!canSave)
+                }
+            }
+        }
+        .presentationDetents([.height(210)])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .task {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            isFocused = true
+        }
+    }
+
+    private func save() {
+        let value = trimmedName
+        guard !value.isEmpty else { return }
+        onSave(value)
+        dismiss()
     }
 }
 
@@ -1427,12 +1543,15 @@ struct PlaylistDetailView: View {
                 .accessibilityLabel("播放列表设置")
             }
         }
-        .alert("修改歌单名称", isPresented: $showRename) {
-            TextField("歌单名称", text: $renameName)
-            Button("保存") {
-                store.rename(playlistID, name: renameName)
+        .sheet(isPresented: $showRename) {
+            PlaylistNameEditorView(
+                title: "修改歌单名称",
+                confirmTitle: "保存",
+                initialName: playlist?.name ?? renameName,
+                originalName: playlist?.name ?? renameName
+            ) { newName in
+                store.rename(playlistID, name: newName)
             }
-            Button("取消", role: .cancel) {}
         }
     }
 
