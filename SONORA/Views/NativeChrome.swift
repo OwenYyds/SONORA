@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// 原生 `.tabViewBottomAccessory` 里的迷你播放器：
 /// - 展开 / 收起由系统的 `tabViewBottomAccessoryPlacement` 驱动
@@ -14,36 +13,7 @@ struct MiniPlayerAccessoryView: View {
     var onFrameChange: ((CGRect) -> Void)? = nil
     var onCompactChange: ((Bool) -> Void)? = nil
 
-    @State private var dragOffset: CGFloat = 0
-
     private var isCompact: Bool { placement == .inline }
-
-    /// 仅在展开态（非 inline 紧凑态）响应左右滑动：左滑下一首，右滑上一首。
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 18, coordinateSpace: .local)
-            .onChanged { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                // 轻微跟手位移，保持系统玻璃容器位置稳定。
-                dragOffset = max(-36, min(36, value.translation.width * 0.35))
-            }
-            .onEnded { value in
-                let dx = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                let direction = abs(predicted) > abs(dx) ? predicted : dx
-                let isHorizontal = abs(dx) > abs(value.translation.height)
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    dragOffset = 0
-                }
-                guard isHorizontal else { return }
-                if direction < -36 {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await coordinator.next() }
-                } else if direction > 36 {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await coordinator.previous() }
-                }
-            }
-    }
 
     var body: some View {
         if let track = player.current ?? player.lastPlayed {
@@ -115,13 +85,8 @@ struct MiniPlayerAccessoryView: View {
                         }
                 }
             )
-            .offset(x: dragOffset)
-            .opacity(1 - min(abs(dragOffset) / 180, 0.18))
-            .contentShape(Rectangle())
-            .simultaneousGesture(swipeGesture, including: isCompact ? .none : .all)
             .onAppear { onCompactChange?(isCompact) }
             .onChange(of: isCompact) { _, compact in
-                if compact { dragOffset = 0 }
                 onCompactChange?(compact)
             }
         }
