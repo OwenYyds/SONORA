@@ -216,14 +216,6 @@ struct PlayerView: View {
                 }
                 .frame(height: isLyricsFullscreen ? nil : Self.middleAreaHeight)
                 .frame(maxHeight: isLyricsFullscreen ? .infinity : nil)
-                .overlay(alignment: .bottomLeading) {
-                    if showLyrics, !isQueueVisible, lyrics.hasLyrics {
-                        lyricTranslationButton
-                            .padding(.leading, isLyricsFullscreen ? 20 : 24)
-                            .padding(.bottom, isLyricsFullscreen ? 24 : 8)
-                            .transition(.opacity)
-                    }
-                }
                 .padding(.horizontal, isLyricsFullscreen ? 0 : 16)
 
                 if !isLyricsFullscreen {
@@ -401,7 +393,6 @@ struct PlayerView: View {
             )
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.45), value: player.current?.id)
     }
 
     private var currentIsFavorite: Bool {
@@ -581,36 +572,6 @@ struct PlayerView: View {
 
     // MARK: - 封面 / 歌词
 
-    private var lyricTranslationButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showLyricTranslation.toggle()
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "translate")
-                    .font(.system(size: 12, weight: .semibold))
-                Text("翻译")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(showLyricTranslation ? Color.white : Color.primary.opacity(0.82))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                Capsule().fill(showLyricTranslation ? AM.accent : Color.primary.opacity(0.10))
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    showLyricTranslation ? Color.white.opacity(0.18) : Color.primary.opacity(0.10),
-                    lineWidth: 0.5
-                )
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(showLyricTranslation ? "关闭歌词翻译" : "开启歌词翻译")
-        .accessibilityValue(showLyricTranslation ? "已开启" : "已关闭")
-    }
-
     /// 歌词 / 封面 / 待播清单三种状态共用同一高度，切换时下方进度条不位移
     static let middleAreaHeight: CGFloat = 420
 
@@ -745,6 +706,17 @@ struct PlayerView: View {
                     showLyrics.toggle()
                 }
             }
+            bottomButton(
+                systemImage: "translate",
+                enabled: lyrics.hasLyrics,
+                highlighted: showLyricTranslation
+            ) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showLyricTranslation.toggle()
+                }
+            }
+            .accessibilityLabel(showLyricTranslation ? "关闭歌词翻译" : "开启歌词翻译")
+            .accessibilityValue(showLyricTranslation ? "已开启" : "已关闭")
             AirPlayRouteButton()
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)

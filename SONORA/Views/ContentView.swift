@@ -332,8 +332,9 @@ private struct PlayerOverlayShell: View {
                 x: shellFrame.width * 0.5,
                 y: (fullSize.height * contentScale) * 0.5 - (safeTop + 10) * contentScale
             )
+        // 展开后不再裁剪圆角，避免播放页背景/UIKit 图层在屏幕边缘露出底层内容。
         let cornerRadius = shellExpanded
-            ? 30
+            ? 0
             : min(miniLocal.height * 0.5, 28)
         let snapshotSize = miniLocal.size
         let snapshotCenter = CGPoint(

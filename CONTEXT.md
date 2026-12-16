@@ -30,7 +30,7 @@
   - 转场优化：播放页本身为全屏页面（背景覆盖状态栏和底部 Tab 栏，内容通过 `topSafeAreaInset` 避开状态栏）；外层 shell 以 mini player 胶囊矩形为起点/终点，在 mini player 与全屏之间缩放/裁剪展开与收起；播放页内容在 shell 内轻微缩放 + 淡入淡出，待播清单与播放页同层级整体移动；收起时 shell 底部的 mini player 快照淡入，同时通过 `hidesMiniPlayer` 隐藏真实 mini player，动画结束后隐藏 shell 并同一帧恢复真实 mini player；播放页内容与快照的淡出/淡入时间错开，避免末尾重影（参考 GlowMusic 的 snapshot handoff，不再做 mini player 抖动/回弹，也不会两层重叠）。歌词始终使用同一 CALayer 视图（不切快照），动画前先同步当前行；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
   - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 4 个径向柔焦光斑，bass/lowMid/highMid/treble 各自驱动缩放与透明度，快起慢落包络 + 中心低频脉冲；无封面时用渐变兜底）；不使用节拍环/闪白；能量归一化使用 sqrt 保留动态范围，并降低浅色 scrim 让律动可见。
   - 稳定性/性能：`LyricsController` 增加已解析歌词 LRU；歌词/背景 DisplayLink 使用弱代理；`PlaybackCoordinator` 用 generation token 丢弃过期异步兜底；播放器旧 item 回调做当前 item 校验；下载/歌单批量删除只落盘一次；媒体库快照缓存键覆盖歌曲顺序与下载元数据。
-  - 翻译开关：播放页歌词区域左下角 `lyricTranslationButton`（`@AppStorage("lx.lyricsTranslation")`，默认关闭）；`KaraokeLyricsView.showsTranslation` 变化时重建节点，仅非中文歌词（`LyricsLanguage.isChinese` 为 false）在开启后显示 `line.translation`，中文歌词不显示翻译。
+  - 翻译开关：播放页底部控制栏独立按钮（`@AppStorage("lx.lyricsTranslation")`，默认关闭）；`KaraokeLyricsView.showsTranslation` 变化时重建节点，仅非中文歌词（`LyricsLanguage.isChinese` 为 false）在开启后显示 `line.translation`，中文歌词不显示翻译。
   - 仍待打磨：音频输出延迟补偿。
   - 旧 Metal 实现仍可从 git 取回参考：`git checkout 8138b19 -- SONORA/Stage/Metal SONORA/Player/LyricsController.swift`
 - 播放页中间区域显示大封面或歌词；底栏从左到右为歌词 / AirPlay / 待播清单。
@@ -182,7 +182,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 
 ### 设置 `SettingsView`（sheet，带「关闭」按钮 + `TipOverlay` overlay）
 
-分组：音源（跳转 `SourcesView`，显示 已配置/未配置）/ 播放音质（`lx.preferredQuality`）/ 下载音质（`lx.downloadQuality`）/ LX 数据同步（`lx.syncServerURL`、`lx.syncPassword`）/ 缓存（大小 + 清除 `MusicURLCache`、`URLCache`、`CoverService`）/ 关于（名称、版本）。**已删除**：设置页中的歌词翻译开关（已移至播放页歌词区域左下角）、各分组脚注说明。
+分组：音源（跳转 `SourcesView`，显示 已配置/未配置）/ 播放音质（`lx.preferredQuality`）/ 下载音质（`lx.downloadQuality`）/ LX 数据同步（`lx.syncServerURL`、`lx.syncPassword`）/ 缓存（大小 + 清除 `MusicURLCache`、`URLCache`、`CoverService`）/ 关于（名称、版本）。**已删除**：设置页中的歌词翻译开关（已移至播放页底部控制栏）、各分组脚注说明。
 
 ### 其他
 
@@ -338,7 +338,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 - 原生 Liquid Glass：`glassEffect(.regular, in: ...)`、`.regularMaterial`、`TabView` + `.tabViewBottomAccessory`
 - 播放页控件按压反馈用 `PlayerPressStyle`（0.90 缩放 + 0.12s easeOut）
 - 图标优先 SF Symbols，Apple Music 风格单色细线图标
-- 播放页转场：只动画 `.offset`（从迷你播放器位置滑入/滑出），**不要给包含 UIKit 视图（MTKView 等）的层级做 `scaleEffect` / `clipShape` / 透明度动画**（实测会导致 Metal 层空白、安全区被裁、掉帧）
+- 播放页转场：只动画 `.offset`（从迷你播放器位置滑入/滑出），**不要给包含 UIKit 视图（MTKView 等）的层级做 `scaleEffect` / `clipShape` / 透明度动画**（实测会导致 Metal 层空白、安全区被裁、掉帧）；`PlayerOverlayShell` 展开态圆角为 0，背景不再随切歌做 SwiftUI 动画，避免边缘分割
 - 进度条：`PlayerProgressBlock`（Slider + 时间 + 音质徽章）；不要让它订阅 `PlayerEngine` 整体变化
 - 不要在 `body` 里创建重型对象（Timer.publish、CIContext、UIImage 解码等）；大计算放 `Task.detached` 或异步方法
 - 大型 `View.body` 容易触发 Swift 类型检查超时：复杂逻辑抽成私有方法/小视图；字符串插值尽量简单（`String(describing:)` / `String(i)`）
