@@ -210,16 +210,16 @@ struct LibraryView: View {
             List {
                 Section {
                     NavigationLink {
-                        PlaylistsView()
+                        DownloadManagerView()
                     } label: {
-                        rowLabel("music.note.list", AM.accent, "播放列表")
+                        rowLabel("arrow.down.circle", Color(red: 0.25, green: 0.65, blue: 0.45), "下载管理")
                     }
                     .id("top")
 
                     NavigationLink {
-                        FavoritesView()
+                        PlaylistsView()
                     } label: {
-                        rowLabel("star", Color.red, "收藏歌曲")
+                        rowLabel("music.note.list", AM.accent, "播放列表")
                     }
 
                     NavigationLink {
@@ -247,9 +247,9 @@ struct LibraryView: View {
                     }
 
                     NavigationLink {
-                        DownloadManagerView()
+                        FavoritesView()
                     } label: {
-                        rowLabel("arrow.down.circle", Color(red: 0.25, green: 0.65, blue: 0.45), "下载管理")
+                        rowLabel("star", Color.red, "收藏歌曲")
                     }
                 }
             }
