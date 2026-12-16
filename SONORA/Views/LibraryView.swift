@@ -298,6 +298,42 @@ struct LibraryCategoryRow: View {
     }
 }
 
+/// 媒体库子页面统一的内嵌搜索框：放在 List 首行，随页面一起推入/滑出。
+struct LibraryInlineSearchBar: View {
+    @Binding var text: String
+    let prompt: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .font(.system(size: 16))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        )
+    }
+}
+
 // MARK: - 歌曲
 
 enum LibrarySongSort: String, CaseIterable, Identifiable {
@@ -375,10 +411,17 @@ struct LibrarySongsView: View {
         Group {
             if snapshot.songs.isEmpty {
                 ContentUnavailableView("媒体库还没有歌曲", systemImage: "music.note")
-            } else if filtered.isEmpty {
-                ContentUnavailableView.search(text: query)
             } else {
                 List {
+                    if showsLibraryChrome {
+                        Section {
+                            LibraryInlineSearchBar(text: $query, prompt: "搜索歌曲、歌手、专辑")
+                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
+                    }
+
                     if headerArtwork != nil || artistName != nil {
                         Section {
                             HStack {
@@ -406,19 +449,26 @@ struct LibrarySongsView: View {
                         }
                     }
 
-                    Section {
-                        AMPlayShuffleBar(
-                            isEnabled: !filtered.isEmpty,
-                            onPlay: { play(from: filtered) },
-                            onShuffle: { shuffle(from: filtered) }
-                        )
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                    }
+                    if filtered.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        Section {
+                            AMPlayShuffleBar(
+                                isEnabled: !filtered.isEmpty,
+                                onPlay: { play(from: filtered) },
+                                onShuffle: { shuffle(from: filtered) }
+                            )
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                        }
 
-                    ForEach(filtered) { item in
-                        LibrarySongRow(item: item, queue: filtered.map(\.track))
+                        ForEach(filtered) { item in
+                            LibrarySongRow(item: item, queue: filtered.map(\.track))
+                        }
                     }
                 }
                 .listStyle(.plain)
@@ -427,9 +477,6 @@ struct LibrarySongsView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
-        .applyIf(showsLibraryChrome) { view in
-            view.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索歌曲、歌手、专辑")
-        }
         .applyIf(showsLibraryChrome) { view in
             view.toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -622,36 +669,48 @@ struct FavoritesView: View {
         Group {
             if favorites.tracks.isEmpty {
                 ContentUnavailableView("还没有收藏歌曲", systemImage: "star")
-            } else if items.isEmpty {
-                ContentUnavailableView.search(text: query)
             } else {
                 List {
                     Section {
-                        AMPlayShuffleBar(
-                            isEnabled: !items.isEmpty,
-                            onPlay: { play(from: items) },
-                            onShuffle: { shuffle(from: items) }
-                        )
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        LibraryInlineSearchBar(text: $query, prompt: "搜索收藏歌曲")
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
 
-                    ForEach(items) { saved in
-                        let track = saved.musicTrack
-                        LibrarySongRow(
-                            item: LibraryTrack(
-                                track: track,
-                                isDownloaded: downloads.isDownloaded(track),
-                                addedAt: saved.addedAt ?? Date()
-                            ),
-                            queue: queue
-                        )
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button(role: .destructive) {
-                                favorites.remove(saved.id)
-                            } label: {
-                                Label("取消收藏", systemImage: "star.slash")
+                    if items.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        Section {
+                            AMPlayShuffleBar(
+                                isEnabled: !items.isEmpty,
+                                onPlay: { play(from: items) },
+                                onShuffle: { shuffle(from: items) }
+                            )
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                        }
+
+                        ForEach(items) { saved in
+                            let track = saved.musicTrack
+                            LibrarySongRow(
+                                item: LibraryTrack(
+                                    track: track,
+                                    isDownloaded: downloads.isDownloaded(track),
+                                    addedAt: saved.addedAt ?? Date()
+                                ),
+                                queue: queue
+                            )
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    favorites.remove(saved.id)
+                                } label: {
+                                    Label("取消收藏", systemImage: "star.slash")
+                                }
                             }
                         }
                     }
@@ -662,7 +721,6 @@ struct FavoritesView: View {
         }
         .navigationTitle("收藏歌曲")
         .navigationBarTitleDisplayMode(.large)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索收藏歌曲")
     }
 }
 
@@ -727,37 +785,49 @@ struct LibraryArtistsView: View {
         Group {
             if snapshot.artists.isEmpty {
                 ContentUnavailableView("还没有歌手", systemImage: "music.mic")
-            } else if filtered.isEmpty {
-                ContentUnavailableView.search(text: query)
             } else {
                 List {
-                    ForEach(filtered, id: \.name) { artist in
-                        NavigationLink {
-                            LibrarySongsView(
-                                snapshot: LibrarySnapshot(songs: artist.songs),
-                                title: artist.name,
-                                headerArtwork: artist.songs.first?.track,
-                                artistName: artist.name,
-                                showsLibraryChrome: false
-                            )
-                        } label: {
-                            HStack(spacing: 12) {
-                                ArtistAvatarView(name: artist.name, fallbackTrack: artist.songs.first?.track)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(artist.name)
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .lineLimit(1)
-                                    Text("\(artist.songs.count) 首")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(.secondary)
+                    Section {
+                        LibraryInlineSearchBar(text: $query, prompt: "搜索歌手")
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+
+                    if filtered.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(filtered, id: \.name) { artist in
+                            NavigationLink {
+                                LibrarySongsView(
+                                    snapshot: LibrarySnapshot(songs: artist.songs),
+                                    title: artist.name,
+                                    headerArtwork: artist.songs.first?.track,
+                                    artistName: artist.name,
+                                    showsLibraryChrome: false
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtistAvatarView(name: artist.name, fallbackTrack: artist.songs.first?.track)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(artist.name)
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .lineLimit(1)
+                                        Text("\(artist.songs.count) 首")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 8)
                                 }
-                                Spacer(minLength: 8)
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
-                        }
-                        .listRowSeparator(.hidden)
-                        .overlay(alignment: .bottom) {
-                            AMHairline().padding(.leading, AM.rowCoverSize + 12)
+                            .listRowSeparator(.hidden)
+                            .overlay(alignment: .bottom) {
+                                AMHairline().padding(.leading, AM.rowCoverSize + 12)
+                            }
                         }
                     }
                 }
@@ -766,7 +836,6 @@ struct LibraryArtistsView: View {
             }
         }
         .navigationTitle("歌手")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索歌手")
         .navigationDestination(isPresented: $openFirst) {
             if let artist = filtered.first {
                 LibrarySongsView(
@@ -804,32 +873,44 @@ struct LibraryAlbumsView: View {
         Group {
             if snapshot.albums.isEmpty {
                 ContentUnavailableView("还没有专辑", systemImage: "square.stack")
-            } else if filtered.isEmpty {
-                ContentUnavailableView.search(text: query)
             } else {
                 List {
-                    ForEach(filtered, id: \.name) { album in
-                        NavigationLink {
-                            LibrarySongsView(snapshot: LibrarySnapshot(songs: album.songs))
-                        } label: {
-                            HStack(spacing: 12) {
-                                TrackCover(track: album.songs[0].track, size: AM.rowCoverSize, cornerRadius: AM.coverCorner)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(album.name)
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .lineLimit(1)
-                                    Text("\(album.artist) · \(album.songs.count) 首")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                    Section {
+                        LibraryInlineSearchBar(text: $query, prompt: "搜索专辑、歌手")
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+
+                    if filtered.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(filtered, id: \.name) { album in
+                            NavigationLink {
+                                LibrarySongsView(snapshot: LibrarySnapshot(songs: album.songs))
+                            } label: {
+                                HStack(spacing: 12) {
+                                    TrackCover(track: album.songs[0].track, size: AM.rowCoverSize, cornerRadius: AM.coverCorner)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(album.name)
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .lineLimit(1)
+                                        Text("\(album.artist) · \(album.songs.count) 首")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
                                 }
-                                Spacer(minLength: 8)
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
-                        }
-                        .listRowSeparator(.hidden)
-                        .overlay(alignment: .bottom) {
-                            AMHairline().padding(.leading, AM.rowCoverSize + 12)
+                            .listRowSeparator(.hidden)
+                            .overlay(alignment: .bottom) {
+                                AMHairline().padding(.leading, AM.rowCoverSize + 12)
+                            }
                         }
                     }
                 }
@@ -838,6 +919,5 @@ struct LibraryAlbumsView: View {
             }
         }
         .navigationTitle("专辑")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索专辑、歌手")
     }
 }

@@ -901,42 +901,54 @@ struct DownloadsView: View {
         Group {
             if downloads.records.isEmpty {
                 ContentUnavailableView("还没有下载", systemImage: "arrow.down.circle")
-            } else if filteredRecords.isEmpty {
-                ContentUnavailableView.search(text: query)
             } else {
                 List {
-                    if !isSelecting {
-                        Section {
-                            AMPlayShuffleBar(
-                                isEnabled: !filteredRecords.isEmpty,
-                                onPlay: { playAll(filteredRecords) },
-                                onShuffle: { shuffleAll(filteredRecords) }
-                            )
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    Section {
+                        LibraryInlineSearchBar(text: $query, prompt: "搜索已下载歌曲")
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
-                        }
                     }
 
-                    ForEach(filteredRecords) { record in
-                        if isSelecting {
-                            Button {
-                                toggleSelection(record.id)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: selectedIDs.contains(record.id) ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(selectedIDs.contains(record.id) ? AM.accent : Color.secondary)
-                                    rowLabel(record)
-                                }
-                                .contentShape(Rectangle())
+                    if filteredRecords.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        if !isSelecting {
+                            Section {
+                                AMPlayShuffleBar(
+                                    isEnabled: !filteredRecords.isEmpty,
+                                    onPlay: { playAll(filteredRecords) },
+                                    onShuffle: { shuffleAll(filteredRecords) }
+                                )
+                                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
                             }
-                            .buttonStyle(.plain)
-                        } else {
-                            row(record)
                         }
+
+                        ForEach(filteredRecords) { record in
+                            if isSelecting {
+                                Button {
+                                    toggleSelection(record.id)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: selectedIDs.contains(record.id) ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 20))
+                                            .foregroundStyle(selectedIDs.contains(record.id) ? AM.accent : Color.secondary)
+                                        rowLabel(record)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                row(record)
+                            }
+                        }
+                        .onDelete(perform: downloads.remove)
                     }
-                    .onDelete(perform: downloads.remove)
                 }
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
@@ -948,7 +960,6 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle("已下载")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索已下载歌曲")
         .toolbar {
             if isSelecting {
                 ToolbarItem(placement: .topBarLeading) {
@@ -1200,32 +1211,43 @@ struct PlaylistsView: View {
         Group {
             if store.playlists.isEmpty {
                 ContentUnavailableView("还没有歌单", systemImage: "music.note.list")
-            } else if filteredPlaylists.isEmpty {
-                ContentUnavailableView.search(text: query)
             } else {
                 List {
-                    ForEach(filteredPlaylists) { playlist in
-                        NavigationLink {
-                            PlaylistDetailView(playlistID: playlist.id)
-                        } label: {
-                            row(playlist)
-                        }
-                        .contextMenu {
-                            Button {
-                                beginRename(playlist)
+                    Section {
+                        LibraryInlineSearchBar(text: $query, prompt: "搜索播放列表、歌曲")
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+
+                    if filteredPlaylists.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(filteredPlaylists) { playlist in
+                            NavigationLink {
+                                PlaylistDetailView(playlistID: playlist.id)
                             } label: {
-                                Label("修改名称", systemImage: "pencil")
+                                row(playlist)
+                            }
+                            .contextMenu {
+                                Button {
+                                    beginRename(playlist)
+                                } label: {
+                                    Label("修改名称", systemImage: "pencil")
+                                }
                             }
                         }
+                        .onDelete(perform: store.remove)
                     }
-                    .onDelete(perform: store.remove)
                 }
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.immediately)
             }
         }
         .navigationTitle("播放列表")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索播放列表、歌曲")
         .navigationDestination(isPresented: $openFirst) {
             if let first = store.playlists.first {
                 PlaylistDetailView(playlistID: first.id)
@@ -1598,31 +1620,7 @@ struct PlaylistDetailView: View {
     }
 
     private var playlistSearchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField("搜索歌曲", text: $query)
-                .font(.system(size: 16))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground))
-        )
+        LibraryInlineSearchBar(text: $query, prompt: "搜索歌曲")
     }
 
     // MARK: - 头部
