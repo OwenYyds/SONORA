@@ -360,7 +360,8 @@ final class DownloadManager: ObservableObject {
     private let fileManager = FileManager.default
 
     init() {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
         directory = base.appendingPathComponent("LXMusicDownloads", isDirectory: true)
         metadataURL = directory.appendingPathComponent("downloads.json")
         historyURL = directory.appendingPathComponent("history.json")
@@ -783,14 +784,22 @@ final class DownloadManager: ObservableObject {
     func dismissError() { errorMessage = nil }
 
     private func load() {
-        guard let data = try? Data(contentsOf: metadataURL),
-              let decoded = try? JSONDecoder().decode([DownloadRecord].self, from: data) else { return }
-        records = decoded.filter { fileManager.fileExists(atPath: fileURL($0).path) }
+        guard let data = try? Data(contentsOf: metadataURL) else { return }
+        do {
+            let decoded = try JSONDecoder().decode([DownloadRecord].self, from: data)
+            records = decoded.filter { fileManager.fileExists(atPath: fileURL($0).path) }
+        } catch {
+            DebugLog.write("[DL] load metadata failed \(error.localizedDescription)")
+        }
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        try? data.write(to: metadataURL, options: [.atomic])
+        do {
+            let data = try JSONEncoder().encode(records)
+            try data.write(to: metadataURL, options: [.atomic])
+        } catch {
+            DebugLog.write("[DL] save metadata failed \(error.localizedDescription)")
+        }
     }
 
     /// 同一首歌：歌名 + 歌手 + 专辑都一致（不同人翻唱 / 不同专辑不算同一首）
@@ -968,13 +977,17 @@ final class PlaylistStore: ObservableObject {
     private let fileManager = FileManager.default
 
     init() {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
         directory = base.appendingPathComponent("LXMusicPlaylists", isDirectory: true)
         fileURL = directory.appendingPathComponent("playlists.json")
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([UserPlaylist].self, from: data) {
-            playlists = decoded
+        if let data = try? Data(contentsOf: fileURL) {
+            do {
+                playlists = try JSONDecoder().decode([UserPlaylist].self, from: data)
+            } catch {
+                DebugLog.write("[PLAYLIST] load failed \(error.localizedDescription)")
+            }
         }
         #if DEBUG
         if ProcessInfo.processInfo.environment["LX_AUTO_SEED_MG"] == "1",
@@ -1129,8 +1142,12 @@ final class PlaylistStore: ObservableObject {
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(playlists) else { return }
-        try? data.write(to: fileURL, options: [.atomic])
+        do {
+            let data = try JSONEncoder().encode(playlists)
+            try data.write(to: fileURL, options: [.atomic])
+        } catch {
+            DebugLog.write("[PLAYLIST] save failed \(error.localizedDescription)")
+        }
     }
 }
 
@@ -1146,13 +1163,17 @@ final class FavoriteStore: ObservableObject {
     private let fileManager = FileManager.default
 
     init() {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
         directory = base.appendingPathComponent("LXMusicFavorites", isDirectory: true)
         fileURL = directory.appendingPathComponent("favorites.json")
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([SavedTrack].self, from: data) {
-            tracks = decoded
+        if let data = try? Data(contentsOf: fileURL) {
+            do {
+                tracks = try JSONDecoder().decode([SavedTrack].self, from: data)
+            } catch {
+                DebugLog.write("[FAVORITE] load failed \(error.localizedDescription)")
+            }
         }
     }
 
@@ -1179,8 +1200,12 @@ final class FavoriteStore: ObservableObject {
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(tracks) else { return }
-        try? data.write(to: fileURL, options: [.atomic])
+        do {
+            let data = try JSONEncoder().encode(tracks)
+            try data.write(to: fileURL, options: [.atomic])
+        } catch {
+            DebugLog.write("[FAVORITE] save failed \(error.localizedDescription)")
+        }
     }
 }
 
@@ -1274,7 +1299,7 @@ private enum SyncCrypto {
 
 private enum Gzip {
     static func compress(_ data: Data) -> Data? {
-        guard !data.isEmpty else { return nil }
+        guard !data.isEmpty, data.count <= Int(UInt32.max) else { return nil }
         var stream = z_stream()
         var status = deflateInit2_(
             &stream,
@@ -1308,7 +1333,7 @@ private enum Gzip {
     }
 
     static func decompress(_ data: Data) -> Data? {
-        guard !data.isEmpty else { return nil }
+        guard !data.isEmpty, data.count <= Int(UInt32.max) else { return nil }
         var stream = z_stream()
         var status = inflateInit2_(&stream, 16 + MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
         guard status == Z_OK else { return nil }

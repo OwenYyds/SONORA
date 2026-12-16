@@ -18,10 +18,14 @@ final class SourceManager: ObservableObject {
             return
         }
         #endif
-        if let data = UserDefaults.standard.data(forKey: storageKey),
-           let saved = try? JSONDecoder().decode(StoredSource.self, from: data) {
-            stored = saved
-            Task { await reloadIfNeeded() }
+        if let data = UserDefaults.standard.data(forKey: storageKey) {
+            do {
+                let saved = try JSONDecoder().decode(StoredSource.self, from: data)
+                stored = saved
+                Task { await reloadIfNeeded() }
+            } catch {
+                DebugLog.write("[SOURCE] load stored source failed \(error.localizedDescription)")
+            }
         }
     }
 
@@ -251,8 +255,13 @@ final class SourceManager: ObservableObject {
     func dismissError() { errorMessage = nil }
 
     private func save() {
-        guard let stored, let data = try? JSONEncoder().encode(stored) else { return }
-        UserDefaults.standard.set(data, forKey: storageKey)
+        guard let stored else { return }
+        do {
+            let data = try JSONEncoder().encode(stored)
+            UserDefaults.standard.set(data, forKey: storageKey)
+        } catch {
+            DebugLog.write("[SOURCE] save stored source failed \(error.localizedDescription)")
+        }
     }
 
     private static func metadata(from text: String, fallback: String) -> (name: String, version: String, author: String) {
@@ -270,7 +279,8 @@ final class SourceManager: ObservableObject {
 
 enum ScriptStore {
     private static var directory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("LXMusicSources", isDirectory: true)
     }
 
