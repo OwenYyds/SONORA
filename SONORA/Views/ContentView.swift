@@ -9,8 +9,14 @@ final class PlayerPresentationModel: ObservableObject {
     @Published var miniPlayerFrame: CGRect = .zero
     /// Zoom 转场期间隐藏真实 mini player，避免和 shell 内的 mini player 快照重叠。
     @Published var hidesMiniPlayer = false
-    /// 系统底部配件当前是否为折叠的 inline 形态；快照需要复用同一套紧凑布局。
+    /// 系统底部配件当前是否为折叠的 inline 形态。
     @Published var miniPlayerIsCompact = false
+    /// 播放页收起完成后触发 mini player 的弹出动效。
+    @Published var miniPlayerRevealToken = UUID()
+
+    func triggerMiniPlayerReveal() {
+        miniPlayerRevealToken = UUID()
+    }
 
     func updateMiniPlayerCompact(_ compact: Bool) {
         guard compact != miniPlayerIsCompact else { return }
@@ -74,6 +80,7 @@ struct ContentView: View {
                 isPresented: $playerPresentation.isPresented,
                 isHidden: playerPresentation.hidesMiniPlayer,
                 namespace: playerNamespace,
+                revealToken: playerPresentation.miniPlayerRevealToken,
                 onFrameChange: { frame in
                     playerPresentation.updateMiniPlayerFrame(frame)
                 },
@@ -381,6 +388,7 @@ private struct PlayerOverlayShell: View {
                     try? await Task.sleep(nanoseconds: 560_000_000)
                     guard !presentation.isPresented else { return }
                     shellVisible = false
+                    presentation.triggerMiniPlayerReveal()
                 }
             }
         }

@@ -10,8 +10,11 @@ struct MiniPlayerAccessoryView: View {
     @Binding var isPresented: Bool
     var isHidden: Bool = false
     var namespace: Namespace.ID
+    var revealToken: UUID = UUID()
     var onFrameChange: ((CGRect) -> Void)? = nil
     var onCompactChange: ((Bool) -> Void)? = nil
+    @State private var popScale: CGFloat = 1
+    @State private var popOpacity: Double = 1
 
     private var isCompact: Bool { placement == .inline }
 
@@ -74,7 +77,8 @@ struct MiniPlayerAccessoryView: View {
                 .foregroundStyle(.primary)
             }
             .padding(.horizontal, 12)
-            .opacity(isHidden ? 0 : 1)
+            .scaleEffect(popScale, anchor: .center)
+            .opacity(isHidden ? 0 : popOpacity)
             .allowsHitTesting(!isHidden)
             .background(
                 GeometryReader { proxy in
@@ -88,6 +92,17 @@ struct MiniPlayerAccessoryView: View {
             .onAppear { onCompactChange?(isCompact) }
             .onChange(of: isCompact) { _, compact in
                 onCompactChange?(compact)
+            }
+            .onChange(of: revealToken) { _, _ in
+                // 播放页收起后，从中心点轻微弹开，避免 mini player 生硬地瞬间出现。
+                popScale = 0.84
+                popOpacity = 0.35
+                DispatchQueue.main.async {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+                        popScale = 1
+                        popOpacity = 1
+                    }
+                }
             }
         }
     }
