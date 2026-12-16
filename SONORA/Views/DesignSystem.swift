@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Apple Music 风格的视觉基座。
 /// 只放颜色、尺寸、排版等设计令牌，方便后续各页面统一替换。
@@ -152,5 +153,55 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+/// 用 UIKit 直接弹出系统分享面板，适用于 Menu / 列表行 / 播放页等任意位置。
+@MainActor
+enum SharePresenter {
+    static func present(_ url: URL) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first,
+              let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first,
+              let root = window.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = top.view
+            popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        top.present(controller, animated: true)
+    }
+}
+
+/// 已下载歌曲的分享按钮：异步准备内嵌封面和歌词的临时文件，再弹出系统分享面板。
+struct ShareSongButton: View {
+    let track: MusicTrack
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var sources: SourceManager
+    @State private var isPreparing = false
+
+    var body: some View {
+        Button {
+            guard !isPreparing else { return }
+            isPreparing = true
+            TipCenter.shared.show("正在准备分享…", symbol: "square.and.arrow.up", tint: .blue)
+            Task {
+                let url = await downloads.prepareShareURL(for: track, source: sources)
+                await MainActor.run {
+                    isPreparing = false
+                    if let url {
+                        SharePresenter.present(url)
+                    } else {
+                        TipCenter.shared.error("分享文件准备失败")
+                    }
+                }
+            }
+        } label: {
+            Label(isPreparing ? "准备分享…" : "分享", systemImage: "square.and.arrow.up")
+        }
+        .disabled(isPreparing)
     }
 }

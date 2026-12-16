@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Combine
 import Security
 import CommonCrypto
@@ -367,6 +368,544 @@ final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
     }
 }
 
+/// 分享文件元数据写入：MP3 使用 ID3v2.3（标题/歌手/专辑/封面/歌词），FLAC 使用 Vorbis Comment + PICTURE。
+enum AudioMetadataEmbedder {
+    static func write(
+        source: URL,
+        destination: URL,
+        title: String,
+        artist: String,
+        album: String,
+        coverData: Data?,
+        lyrics: String?
+    ) throws {
+        let data = try Data(contentsOf: source)
+        let ext = source.pathExtension.lowercased()
+        let result: Data
+        if data.starts(with: Data("fLaC".utf8)) || ext == "flac" {
+            result = try embedFLAC(data, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
+        } else if ext == "m4a" || ext == "mp4" || data.starts(with: Data("ftyp".utf8)) {
+            result = try embedMP4(data, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
+        } else {
+            result = try embedMP3(data, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
+        }
+        try result.write(to: destination, options: [.atomic])
+    }
+
+    // MARK: - M4A / MP4
+
+    private struct MP4Atom {
+        let type: Data
+        let payload: Data
+    }
+
+    private static func embedMP4(
+        _ data: Data,
+        title: String,
+        artist: String,
+        album: String,
+        coverData: Data?,
+        lyrics: String?
+    ) throws -> Data {
+        let top = try parseMP4Atoms(data)
+        let moovType = Data("moov".utf8)
+        guard let moovIndex = top.firstIndex(where: { $0.type == moovType }) else {
+            throw AppError.message("M4A 文件缺少 moov")
+        }
+        let oldMoov = top[moovIndex]
+        var moovChildren = try parseMP4Atoms(oldMoov.payload)
+
+        let udtaType = Data("udta".utf8)
+        var udtaChildren: [MP4Atom]
+        if let index = moovChildren.firstIndex(where: { $0.type == udtaType }) {
+            udtaChildren = try parseMP4Atoms(moovChildren[index].payload)
+        } else {
+            udtaChildren = []
+        }
+
+        let metaType = Data("meta".utf8)
+        let ilstType = Data("ilst".utf8)
+        var metaChildren: [MP4Atom]
+        var metaVersionFlags = Data(count: 4)
+        if let index = udtaChildren.firstIndex(where: { $0.type == metaType }) {
+            let payload = udtaChildren[index].payload
+            guard payload.count >= 4 else { throw AppError.message("M4A meta 损坏") }
+            metaVersionFlags = payload.subdata(in: 0..<4)
+            metaChildren = try parseMP4Atoms(payload.subdata(in: 4..<payload.count))
+        } else {
+            metaChildren = []
+        }
+
+        var ilstItems: [MP4Atom]
+        if let index = metaChildren.firstIndex(where: { $0.type == ilstType }) {
+            ilstItems = try parseMP4Atoms(metaChildren[index].payload)
+        } else {
+            ilstItems = []
+        }
+
+        let titleType = Data([0xA9, 0x6E, 0x61, 0x6D]) // ©nam
+        let artistType = Data([0xA9, 0x41, 0x52, 0x54]) // ©ART
+        let albumType = Data([0xA9, 0x61, 0x6C, 0x62]) // ©alb
+        let lyricsType = Data([0xA9, 0x6C, 0x79, 0x72]) // ©lyr
+        let coverType = Data("covr".utf8)
+
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAlbum = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLyrics = lyrics?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        var replacedTypes = Set<Data>()
+        if !cleanTitle.isEmpty { replacedTypes.insert(titleType) }
+        if !cleanArtist.isEmpty { replacedTypes.insert(artistType) }
+        if !cleanAlbum.isEmpty { replacedTypes.insert(albumType) }
+        if !cleanLyrics.isEmpty { replacedTypes.insert(lyricsType) }
+        if let coverData, !coverData.isEmpty { replacedTypes.insert(coverType) }
+        ilstItems.removeAll { replacedTypes.contains($0.type) }
+
+        if !cleanTitle.isEmpty {
+            ilstItems.append(MP4Atom(type: titleType, payload: mp4DataAtom(type: 1, content: Data(cleanTitle.utf8))))
+        }
+        if !cleanArtist.isEmpty {
+            ilstItems.append(MP4Atom(type: artistType, payload: mp4DataAtom(type: 1, content: Data(cleanArtist.utf8))))
+        }
+        if !cleanAlbum.isEmpty {
+            ilstItems.append(MP4Atom(type: albumType, payload: mp4DataAtom(type: 1, content: Data(cleanAlbum.utf8))))
+        }
+        if !cleanLyrics.isEmpty {
+            ilstItems.append(MP4Atom(type: lyricsType, payload: mp4DataAtom(type: 1, content: Data(cleanLyrics.utf8))))
+        }
+        if let coverData, !coverData.isEmpty {
+            let type: UInt32 = imageMimeType(coverData) == "image/png" ? 14 : 13
+            ilstItems.append(MP4Atom(type: coverType, payload: mp4DataAtom(type: type, content: coverData)))
+        }
+
+        let ilstPayload = try ilstItems.map { try mp4Atom($0.type, $0.payload) }.reduce(Data(), +)
+        if let index = metaChildren.firstIndex(where: { $0.type == ilstType }) {
+            metaChildren[index] = MP4Atom(type: ilstType, payload: ilstPayload)
+        } else {
+            metaChildren.append(MP4Atom(type: ilstType, payload: ilstPayload))
+        }
+        if !metaChildren.contains(where: { $0.type == Data("hdlr".utf8) }) {
+            metaChildren.insert(MP4Atom(type: Data("hdlr".utf8), payload: mp4HandlerPayload()), at: 0)
+        }
+
+        let metaPayload = metaVersionFlags + (try metaChildren.map { try mp4Atom($0.type, $0.payload) }.reduce(Data(), +))
+        if let index = udtaChildren.firstIndex(where: { $0.type == metaType }) {
+            udtaChildren[index] = MP4Atom(type: metaType, payload: metaPayload)
+        } else {
+            udtaChildren.append(MP4Atom(type: metaType, payload: metaPayload))
+        }
+        let udtaPayload = try udtaChildren.map { try mp4Atom($0.type, $0.payload) }.reduce(Data(), +)
+        if let index = moovChildren.firstIndex(where: { $0.type == udtaType }) {
+            moovChildren[index] = MP4Atom(type: udtaType, payload: udtaPayload)
+        } else {
+            moovChildren.append(MP4Atom(type: udtaType, payload: udtaPayload))
+        }
+
+        let newMoovPayload = try moovChildren.map { try mp4Atom($0.type, $0.payload) }.reduce(Data(), +)
+        let oldMoovSize = 8 + oldMoov.payload.count
+        let newMoovSize = 8 + newMoovPayload.count
+        let delta = newMoovSize - oldMoovSize
+        let hasMdatAfterMoov = top.indices.contains { $0 > moovIndex && top[$0].type == Data("mdat".utf8) }
+        let finalMoovPayload = hasMdatAfterMoov && delta != 0
+            ? try adjustMP4ChunkOffsets(newMoovPayload, delta: delta)
+            : newMoovPayload
+        let newMoovAtom = try mp4Atom(moovType, finalMoovPayload)
+
+        var output = Data()
+        for (index, atom) in top.enumerated() {
+            if index == moovIndex {
+                output.append(newMoovAtom)
+            } else {
+                output.append(try mp4Atom(atom.type, atom.payload))
+            }
+        }
+        return output
+    }
+
+    private static func parseMP4Atoms(_ data: Data) throws -> [MP4Atom] {
+        var atoms: [MP4Atom] = []
+        var offset = 0
+        while offset < data.count {
+            guard offset + 8 <= data.count else { throw AppError.message("M4A atom 损坏") }
+            let size32 = readBE32(data, offset: offset)
+            let type = data.subdata(in: (offset + 4)..<(offset + 8))
+            var headerSize = 8
+            var atomSize: Int
+            if size32 == 1 {
+                guard offset + 16 <= data.count else { throw AppError.message("M4A atom 损坏") }
+                let large = readBE64(data, offset: offset + 8)
+                guard large <= UInt64(Int.max) else { throw AppError.message("M4A atom 过大") }
+                atomSize = Int(large)
+                headerSize = 16
+            } else if size32 == 0 {
+                atomSize = data.count - offset
+            } else {
+                atomSize = Int(size32)
+            }
+            guard atomSize >= headerSize, offset + atomSize <= data.count else {
+                throw AppError.message("M4A atom 损坏")
+            }
+            let payload = data.subdata(in: (offset + headerSize)..<(offset + atomSize))
+            atoms.append(MP4Atom(type: type, payload: payload))
+            offset += atomSize
+        }
+        return atoms
+    }
+
+    private static func mp4Atom(_ type: Data, _ payload: Data) throws -> Data {
+        guard payload.count <= Int(UInt32.max) - 8 else { throw AppError.message("M4A atom 过大") }
+        var data = be32(payload.count + 8)
+        data.append(type)
+        data.append(payload)
+        return data
+    }
+
+    private static func mp4DataAtom(type: UInt32, content: Data) -> Data {
+        var payload = be32(Int(type))
+        payload.append(Data(count: 4))
+        payload.append(content)
+        return (try? mp4Atom(Data("data".utf8), payload)) ?? Data()
+    }
+
+    private static func mp4HandlerPayload() -> Data {
+        var data = Data(count: 8)
+        data.append(Data("mdir".utf8))
+        data.append(Data(count: 12))
+        data.append(0)
+        return data
+    }
+
+    private static func adjustMP4ChunkOffsets(_ data: Data, delta: Int) throws -> Data {
+        let atoms = try parseMP4Atoms(data)
+        return try adjustMP4AtomList(atoms, delta: delta)
+    }
+
+    private static func adjustMP4AtomList(_ atoms: [MP4Atom], delta: Int) throws -> Data {
+        let containers: Set<Data> = [
+            Data("moov".utf8), Data("trak".utf8), Data("mdia".utf8),
+            Data("minf".utf8), Data("stbl".utf8), Data("edts".utf8),
+            Data("dinf".utf8), Data("udta".utf8), Data("moof".utf8), Data("traf".utf8),
+        ]
+        let metaType = Data("meta".utf8)
+        let stcoType = Data("stco".utf8)
+        let co64Type = Data("co64".utf8)
+        var output = Data()
+        for atom in atoms {
+            if atom.type == stcoType {
+                output.append(try adjustSTCO(atom.payload, delta: delta))
+            } else if atom.type == co64Type {
+                output.append(try adjustCO64(atom.payload, delta: delta))
+            } else if atom.type == metaType, atom.payload.count >= 4 {
+                let children = try parseMP4Atoms(atom.payload.subdata(in: 4..<atom.payload.count))
+                let adjusted = try adjustMP4AtomList(children, delta: delta)
+                output.append(try mp4Atom(atom.type, atom.payload.subdata(in: 0..<4) + adjusted))
+            } else if containers.contains(atom.type) {
+                let children = try parseMP4Atoms(atom.payload)
+                output.append(try mp4Atom(atom.type, try adjustMP4AtomList(children, delta: delta)))
+            } else {
+                output.append(try mp4Atom(atom.type, atom.payload))
+            }
+        }
+        return output
+    }
+
+    private static func adjustSTCO(_ payload: Data, delta: Int) throws -> Data {
+        guard payload.count >= 8 else { throw AppError.message("M4A stco 损坏") }
+        let count = Int(readBE32(payload, offset: 4))
+        guard payload.count >= 8 + count * 4 else { throw AppError.message("M4A stco 损坏") }
+        var output = payload.subdata(in: 0..<8)
+        for index in 0..<count {
+            let offset = Int(readBE32(payload, offset: 8 + index * 4))
+            let newOffset = offset + delta
+            guard newOffset >= 0, newOffset <= Int(UInt32.max) else { throw AppError.message("M4A 偏移调整失败") }
+            output.append(be32(newOffset))
+        }
+        output.append(payload.subdata(in: (8 + count * 4)..<payload.count))
+        return (try? mp4Atom(Data("stco".utf8), output)) ?? Data()
+    }
+
+    private static func adjustCO64(_ payload: Data, delta: Int) throws -> Data {
+        guard payload.count >= 8 else { throw AppError.message("M4A co64 损坏") }
+        let count = Int(readBE32(payload, offset: 4))
+        guard payload.count >= 8 + count * 8 else { throw AppError.message("M4A co64 损坏") }
+        var output = payload.subdata(in: 0..<8)
+        for index in 0..<count {
+            let offset = readBE64(payload, offset: 8 + index * 8)
+            let newOffset = Int64(bitPattern: offset) + Int64(delta)
+            guard newOffset >= 0 else { throw AppError.message("M4A 偏移调整失败") }
+            output.append(be64(UInt64(newOffset)))
+        }
+        output.append(payload.subdata(in: (8 + count * 8)..<payload.count))
+        return (try? mp4Atom(Data("co64".utf8), output)) ?? Data()
+    }
+
+    private static func readBE32(_ data: Data, offset: Int) -> UInt32 {
+        (UInt32(data[offset]) << 24) | (UInt32(data[offset + 1]) << 16)
+            | (UInt32(data[offset + 2]) << 8) | UInt32(data[offset + 3])
+    }
+
+    private static func readBE64(_ data: Data, offset: Int) -> UInt64 {
+        var value: UInt64 = 0
+        for index in 0..<8 { value = (value << 8) | UInt64(data[offset + index]) }
+        return value
+    }
+
+    private static func be64(_ value: UInt64) -> Data {
+        var data = Data(count: 8)
+        for index in 0..<8 { data[index] = UInt8((value >> UInt64((7 - index) * 8)) & 0xFF) }
+        return data
+    }
+
+    // MARK: - MP3 / ID3v2.3
+
+    private static func embedMP3(
+        _ data: Data,
+        title: String,
+        artist: String,
+        album: String,
+        coverData: Data?,
+        lyrics: String?
+    ) throws -> Data {
+        var audio = data
+        if data.count >= 10,
+           data[data.startIndex] == 0x49,
+           data[data.startIndex + 1] == 0x44,
+           data[data.startIndex + 2] == 0x33 {
+            let flags = data[data.startIndex + 5]
+            let size = syncsafeValue(data.subdata(in: (data.startIndex + 6)..<(data.startIndex + 10)))
+            var offset = 10 + size
+            if flags & 0x10 != 0 { offset += 10 }
+            audio = data.subdata(in: min(offset, data.count)..<data.count)
+        }
+
+        var frames = Data()
+        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            frames.append(id3Frame("TIT2", payload: Data([0x01]) + utf16(title)))
+        }
+        if !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            frames.append(id3Frame("TPE1", payload: Data([0x01]) + utf16(artist)))
+        }
+        if !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            frames.append(id3Frame("TALB", payload: Data([0x01]) + utf16(album)))
+        }
+        if let coverData, !coverData.isEmpty {
+            let mime = imageMimeType(coverData)
+            var payload = Data([0x00])
+            payload.append(Data(mime.utf8))
+            payload.append(0x00)
+            payload.append(0x03)
+            payload.append(0x00)
+            payload.append(coverData)
+            frames.append(id3Frame("APIC", payload: payload))
+        }
+        if let lyrics = lyrics?.trimmingCharacters(in: .whitespacesAndNewlines), !lyrics.isEmpty {
+            var payload = Data([0x01])
+            payload.append(Data("chi".utf8))
+            payload.append(Data([0x00, 0x00]))
+            payload.append(utf16(lyrics))
+            frames.append(id3Frame("USLT", payload: payload))
+        }
+        guard frames.count < 0x10000000 else { throw AppError.message("歌词或封面过大") }
+        var output = Data("ID3".utf8)
+        output.append(Data([0x03, 0x00, 0x00]))
+        output.append(syncsafe(frames.count))
+        output.append(frames)
+        output.append(audio)
+        return output
+    }
+
+    private static func id3Frame(_ id: String, payload: Data) -> Data {
+        var frame = Data(id.utf8)
+        frame.append(be32(payload.count))
+        frame.append(Data([0x00, 0x00]))
+        frame.append(payload)
+        return frame
+    }
+
+    private static func utf16(_ text: String) -> Data {
+        var data = Data([0xFF, 0xFE])
+        data.append(text.data(using: .utf16LittleEndian) ?? Data())
+        return data
+    }
+
+    private static func syncsafe(_ value: Int) -> Data {
+        Data([
+            UInt8((value >> 21) & 0x7F),
+            UInt8((value >> 14) & 0x7F),
+            UInt8((value >> 7) & 0x7F),
+            UInt8(value & 0x7F),
+        ])
+    }
+
+    private static func syncsafeValue(_ data: Data) -> Int {
+        guard data.count >= 4 else { return 0 }
+        return (Int(data[data.startIndex]) << 21)
+            | (Int(data[data.startIndex + 1]) << 14)
+            | (Int(data[data.startIndex + 2]) << 7)
+            | Int(data[data.startIndex + 3])
+    }
+
+    // MARK: - FLAC
+
+    private static func embedFLAC(
+        _ data: Data,
+        title: String,
+        artist: String,
+        album: String,
+        coverData: Data?,
+        lyrics: String?
+    ) throws -> Data {
+        guard data.starts(with: Data("fLaC".utf8)) else {
+            throw AppError.message("不是有效的 FLAC 文件")
+        }
+        var offset = 4
+        var blocks: [(type: UInt8, data: Data)] = []
+        var isLast = false
+        while !isLast {
+            guard offset + 4 <= data.count else { throw AppError.message("FLAC 元数据损坏") }
+            let header = data[offset]
+            offset += 1
+            let type = header & 0x7F
+            isLast = header & 0x80 != 0
+            let length = (Int(data[offset]) << 16) | (Int(data[offset + 1]) << 8) | Int(data[offset + 2])
+            offset += 3
+            guard length >= 0, offset + length <= data.count else { throw AppError.message("FLAC 元数据损坏") }
+            blocks.append((type, data.subdata(in: offset..<(offset + length))))
+            offset += length
+        }
+        let audio = data.subdata(in: offset..<data.count)
+
+        var comments: [String] = []
+        if let commentBlock = blocks.first(where: { $0.type == 4 })?.data {
+            comments = parseVorbisComments(commentBlock)
+        }
+        let replaced: Set<String> = ["TITLE", "ARTIST", "ALBUM", "LYRICS", "UNSYNCEDLYRICS", "METADATA_BLOCK_PICTURE"]
+        comments = comments.filter { comment in
+            guard let eq = comment.firstIndex(of: "=") else { return true }
+            let key = String(comment[..<eq]).uppercased()
+            return !replaced.contains(key)
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAlbum = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLyrics = lyrics?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanTitle.isEmpty { comments.append("TITLE=\(cleanTitle)") }
+        if !cleanArtist.isEmpty { comments.append("ARTIST=\(cleanArtist)") }
+        if !cleanAlbum.isEmpty { comments.append("ALBUM=\(cleanAlbum)") }
+        if !cleanLyrics.isEmpty {
+            comments.append("LYRICS=\(cleanLyrics)")
+            comments.append("UNSYNCEDLYRICS=\(cleanLyrics)")
+        }
+        let commentBlock = makeVorbisComments(comments)
+
+        var newBlocks: [(type: UInt8, data: Data)] = []
+        for block in blocks where block.type != 4 && (coverData == nil || block.type != 6) {
+            newBlocks.append(block)
+        }
+        newBlocks.append((4, commentBlock))
+        if let coverData, !coverData.isEmpty {
+            newBlocks.append((6, makeFLACPicture(coverData)))
+        }
+
+        var output = Data("fLaC".utf8)
+        for (index, block) in newBlocks.enumerated() {
+            let lastFlag: UInt8 = index == newBlocks.count - 1 ? 0x80 : 0x00
+            output.append(lastFlag | (block.type & 0x7F))
+            let length = block.data.count
+            output.append(Data([
+                UInt8((length >> 16) & 0xFF),
+                UInt8((length >> 8) & 0xFF),
+                UInt8(length & 0xFF),
+            ]))
+            output.append(block.data)
+        }
+        output.append(audio)
+        return output
+    }
+
+    private static func parseVorbisComments(_ data: Data) -> [String] {
+        var offset = 0
+        func readLE32() -> Int? {
+            guard offset + 4 <= data.count else { return nil }
+            let value = Int(data[offset]) | (Int(data[offset + 1]) << 8)
+                | (Int(data[offset + 2]) << 16) | (Int(data[offset + 3]) << 24)
+            offset += 4
+            return value
+        }
+        guard let vendorLength = readLE32(), vendorLength >= 0, offset + vendorLength <= data.count else { return [] }
+        offset += vendorLength
+        guard let count = readLE32(), count >= 0 else { return [] }
+        var comments: [String] = []
+        for _ in 0..<count {
+            guard let length = readLE32(), length >= 0, offset + length <= data.count else { break }
+            if let text = String(data: data.subdata(in: offset..<(offset + length)), encoding: .utf8) {
+                comments.append(text)
+            }
+            offset += length
+        }
+        return comments
+    }
+
+    private static func makeVorbisComments(_ comments: [String]) -> Data {
+        let vendor = Data("SONORA".utf8)
+        var data = Data()
+        data.append(le32(vendor.count))
+        data.append(vendor)
+        data.append(le32(comments.count))
+        for comment in comments {
+            let bytes = Data(comment.utf8)
+            data.append(le32(bytes.count))
+            data.append(bytes)
+        }
+        return data
+    }
+
+    private static func makeFLACPicture(_ imageData: Data) -> Data {
+        let mime = imageMimeType(imageData)
+        let image = UIImage(data: imageData)
+        let width = image?.cgImage?.width ?? 0
+        let height = image?.cgImage?.height ?? 0
+        var data = Data()
+        data.append(be32(3)) // front cover
+        let mimeBytes = Data(mime.utf8)
+        data.append(be32(mimeBytes.count))
+        data.append(mimeBytes)
+        data.append(be32(0)) // description
+        data.append(be32(width))
+        data.append(be32(height))
+        data.append(be32(24)) // color depth
+        data.append(be32(0)) // colors used
+        data.append(be32(imageData.count))
+        data.append(imageData)
+        return data
+    }
+
+    private static func imageMimeType(_ data: Data) -> String {
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if data.starts(with: [0xFF, 0xD8]) { return "image/jpeg" }
+        return "image/jpeg"
+    }
+
+    private static func be32(_ value: Int) -> Data {
+        Data([
+            UInt8((value >> 24) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8(value & 0xFF),
+        ])
+    }
+
+    private static func le32(_ value: Int) -> Data {
+        Data([
+            UInt8(value & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 24) & 0xFF),
+        ])
+    }
+}
+
 final class DownloadManager: ObservableObject {
     @Published private(set) var records: [DownloadRecord] = []
     @Published var errorMessage: String?
@@ -413,13 +952,38 @@ final class DownloadManager: ObservableObject {
         directory.appendingPathComponent(record.fileName)
     }
 
-    /// 已下载歌曲的分享文件：复制到临时目录并改成「歌曲 - 歌手」的文件名
-    func shareURL(for track: MusicTrack) -> URL? {
+    /// 已下载歌曲的分享文件：复制到临时目录，写入标题/歌手/专辑/封面/歌词后返回。
+    @MainActor
+    func prepareShareURL(for track: MusicTrack, source: SourceManager) async -> URL? {
         guard let record = records.first(where: { matches($0, track) }) else { return nil }
-        let source = fileURL(record)
-        guard fileManager.fileExists(atPath: source.path) else { return nil }
+        let sourceURL = fileURL(record)
+        guard fileManager.fileExists(atPath: sourceURL.path) else {
+            errorMessage = "下载文件不存在，无法分享"
+            return nil
+        }
 
-        let ext = source.pathExtension.isEmpty ? "mp3" : source.pathExtension
+        var coverData: Data?
+        if let coverURL = coverURL(record), let data = try? Data(contentsOf: coverURL) {
+            coverData = data
+        } else if let image = await CoverService.shared.image(for: track) {
+            coverData = image.jpegData(compressionQuality: 0.92)
+        }
+
+        var lyrics: String?
+        do {
+            let payload = try await LyricProvider.fetch(track: track, source: source)
+            let lyric = (payload["lyric"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let wordLyric = (payload["lxlyric"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let lyric, !lyric.isEmpty {
+                lyrics = lyric
+            } else if let wordLyric, !wordLyric.isEmpty {
+                lyrics = wordLyric
+            }
+        } catch {
+            DebugLog.write("[SHARE] lyric unavailable \(track.name): \(error.localizedDescription)")
+        }
+
+        let ext = sourceURL.pathExtension.isEmpty ? "mp3" : sourceURL.pathExtension
         let directory = fileManager.temporaryDirectory.appendingPathComponent("SONORA-Share", isDirectory: true)
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
 
@@ -433,11 +997,26 @@ final class DownloadManager: ObservableObject {
         let destination = directory.appendingPathComponent("\(base).\(ext)")
         try? fileManager.removeItem(at: destination)
         do {
-            try fileManager.copyItem(at: source, to: destination)
+            try AudioMetadataEmbedder.write(
+                source: sourceURL,
+                destination: destination,
+                title: record.name,
+                artist: record.singer,
+                album: record.albumName,
+                coverData: coverData,
+                lyrics: lyrics
+            )
             return destination
         } catch {
-            DebugLog.write("[SHARE] copy failed \(error.localizedDescription)")
-            return source
+            DebugLog.write("[SHARE] metadata embed failed \(error.localizedDescription); falling back to copy")
+            do {
+                try fileManager.copyItem(at: sourceURL, to: destination)
+                return destination
+            } catch {
+                DebugLog.write("[SHARE] copy failed \(error.localizedDescription)")
+                errorMessage = "分享文件准备失败"
+                return nil
+            }
         }
     }
 

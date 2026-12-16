@@ -206,8 +206,8 @@ struct ContentView: View {
             if ProcessInfo.processInfo.environment["LX_AUTO_SHARE_PROBE"] == "1" {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 for record in downloads.records.prefix(3) {
-                    let name = downloads.shareURL(for: record.musicTrack)?.lastPathComponent ?? "nil"
-                    DebugLog.write("[SHARE] \(record.name) -> \(name)")
+                    let url = await downloads.prepareShareURL(for: record.musicTrack, source: sources)
+                    DebugLog.write("[SHARE] \(record.name) -> \(url?.lastPathComponent ?? "nil")")
                 }
             }
             if ProcessInfo.processInfo.environment["LX_AUTO_PLAY_PLAYLIST"] == "1" {

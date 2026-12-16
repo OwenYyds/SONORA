@@ -462,10 +462,8 @@ struct PlayerView: View {
                     Label("添加到歌单", systemImage: "text.badge.plus")
                 }
 
-                if let track = player.current, let url = downloads.shareURL(for: track) {
-                    ShareLink(item: url) {
-                        Label("分享", systemImage: "square.and.arrow.up")
-                    }
+                if let track = player.current, downloads.isDownloaded(track) {
+                    ShareSongButton(track: track)
                 }
 
                 Section {

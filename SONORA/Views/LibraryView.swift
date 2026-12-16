@@ -618,10 +618,8 @@ struct LibrarySongRow: View {
             Label("添加到歌单", systemImage: "text.badge.plus")
         }
 
-        if let url = downloads.shareURL(for: item.track) {
-            ShareLink(item: url) {
-                Label("分享", systemImage: "square.and.arrow.up")
-            }
+        if item.isDownloaded {
+            ShareSongButton(track: item.track)
         }
     }
 

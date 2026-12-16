@@ -120,7 +120,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 
 ### App 入口与注入
 
-`SONORAApp` 创建并注入：`PlayerEngine`、`SourceManager`、`DownloadManager`、`PlaybackCoordinator`（依赖前三个）、`PlaylistStore`。启动 `.task` 里 `sources.reloadIfNeeded()` + `checkUpdateOnLaunch()`（更新成功/失败用 Tip 提示）。
+`SONORAApp` 创建并注入：`PlayerEngine`、`SourceManager`、`DownloadManager`、`PlaybackCoordinator`（依赖前三个）、`PlaylistStore`、`FavoriteStore`。启动 `.task` 里仅 `sources.reloadIfNeeded()`；音源更新由脚本 `updateAlert` 触发。
 
 ### 根视图 `ContentView`
 
