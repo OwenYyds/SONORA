@@ -625,25 +625,27 @@ struct FavoritesView: View {
     }
 
     var body: some View {
+        let items = filtered
+        let queue = items.map(\.musicTrack)
         Group {
             if favorites.tracks.isEmpty {
                 ContentUnavailableView("还没有收藏歌曲", systemImage: "star")
-            } else if filtered.isEmpty {
+            } else if items.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
                 List {
                     Section {
                         AMPlayShuffleBar(
-                            isEnabled: !filtered.isEmpty,
-                            onPlay: { play(from: filtered) },
-                            onShuffle: { shuffle(from: filtered) }
+                            isEnabled: !items.isEmpty,
+                            onPlay: { play(from: items) },
+                            onShuffle: { shuffle(from: items) }
                         )
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                     }
 
-                    ForEach(filtered) { saved in
+                    ForEach(items) { saved in
                         let track = saved.musicTrack
                         LibrarySongRow(
                             item: LibraryTrack(
@@ -651,7 +653,7 @@ struct FavoritesView: View {
                                 isDownloaded: downloads.isDownloaded(track),
                                 addedAt: saved.addedAt ?? Date()
                             ),
-                            queue: filtered.map { $0.musicTrack }
+                            queue: queue
                         )
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {

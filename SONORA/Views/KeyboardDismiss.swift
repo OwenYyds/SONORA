@@ -28,8 +28,8 @@ struct KeyboardDismissSheetBridge: UIViewRepresentable {
 final class KeyboardDismissManager: NSObject, UIGestureRecognizerDelegate {
     static let shared = KeyboardDismissManager()
     private var installed = false
-    private var gestures: [ObjectIdentifier: UITapGestureRecognizer] = [:]
-    private var presentedGestures: [ObjectIdentifier: UITapGestureRecognizer] = [:]
+    private let gestures = NSMapTable<UIWindow, UITapGestureRecognizer>.weakToStrongObjects()
+    private let presentedGestures = NSMapTable<UIView, UITapGestureRecognizer>.weakToStrongObjects()
 
     func installIfNeeded() {
         guard !installed else { return }
@@ -58,13 +58,12 @@ final class KeyboardDismissManager: NSObject, UIGestureRecognizerDelegate {
             var presented = window.rootViewController?.presentedViewController
             while let next = presented?.presentedViewController { presented = next }
             guard let target = presented?.view else { return }
-            let id = ObjectIdentifier(target)
-            guard self.presentedGestures[id] == nil else { return }
+            guard self.presentedGestures.object(forKey: target) == nil else { return }
             let gesture = UITapGestureRecognizer(target: self, action: #selector(self.handleTap))
             gesture.cancelsTouchesInView = false
             gesture.delegate = self
             target.addGestureRecognizer(gesture)
-            self.presentedGestures[id] = gesture
+            self.presentedGestures.setObject(gesture, forKey: target)
         }
     }
 
@@ -76,13 +75,12 @@ final class KeyboardDismissManager: NSObject, UIGestureRecognizerDelegate {
         if className.contains("TextEffects") || className.contains("Keyboard") || className.contains("Input") {
             return
         }
-        let id = ObjectIdentifier(window)
-        guard gestures[id] == nil else { return }
+        guard gestures.object(forKey: window) == nil else { return }
         let gesture = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         gesture.cancelsTouchesInView = false
         gesture.delegate = self
         window.addGestureRecognizer(gesture)
-        gestures[id] = gesture
+        gestures.setObject(gesture, forKey: window)
     }
 
     @objc private func windowDidBecomeVisible(_ notification: Notification) {
