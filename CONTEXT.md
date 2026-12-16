@@ -128,7 +128,7 @@ README.md                        # 项目说明（功能、架构、截图、自
   - `Tab("媒体库", systemImage: "square.stack", value: .library)` → `LibraryView`
   - 再次点击当前 Tab 才递增 `model.rootTokens[tab]` 让该页回到 1 级（`.id(model.rootToken(for:))`）
 - `.tabBarMinimizeBehavior(.onScrollDown)`（滚动时 Tab 栏两态收起）
-- `.tabViewBottomAccessory(isEnabled: (player.current ?? player.lastPlayed) != nil) { MiniPlayerAccessoryView(...) }`：原生迷你播放器配件；`MiniPlayerAccessoryView` 通过 `GeometryReader` + `onFrameChange` 把自身 frame 报给 `PlayerPresentationModel.miniPlayerFrame`
+- `.tabViewBottomAccessory(isEnabled: (player.current ?? player.lastPlayed) != nil) { MiniPlayerAccessoryView(...) }`：原生迷你播放器配件；`MiniPlayerAccessoryView` 通过 `GeometryReader` + `onFrameChange` 把自身 frame 报给 `PlayerPresentationModel.miniPlayerFrame`；展开态（非 inline）支持左滑下一首、右滑上一首
 - `.overlay { PlayerOverlayHost(...) }`：播放页全屏 overlay，独立观察 `PlayerPresentationModel.isPresented`，**只动画 offset（`.easeOut(0.30)`）**，透明度用 `@State overlayVisible` 切换且**不做动画**（避免对含 UIKit 图层的层级做透明度动画）
 - `.overlay { TipOverlay() }`：全局提示/确认
 - `.onAppear { KeyboardDismissManager.shared.installIfNeeded() }`
