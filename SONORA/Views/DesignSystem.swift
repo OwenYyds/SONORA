@@ -159,13 +159,30 @@ extension View {
 /// 用 UIKit 直接弹出系统分享面板，适用于 Menu / 列表行 / 播放页等任意位置。
 @MainActor
 enum SharePresenter {
-    static func present(_ url: URL) {
+    static func present(_ url: URL, delay: TimeInterval = 0.35) {
+        Task { @MainActor in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            presentNow(url)
+        }
+    }
+
+    private static func presentNow(_ url: URL) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first,
-              let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first,
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
+        // 避免选到 SwiftUI Menu / ContextMenu 的临时高 level 窗口：它们关闭时会把分享面板一起带走。
+        let normalWindows = scene.windows.filter { $0.windowLevel == .normal && $0.rootViewController != nil }
+        guard let window = normalWindows.first(where: { $0.isKeyWindow })
+                ?? normalWindows.first
+                ?? scene.windows.first(where: { $0.rootViewController != nil }),
               let root = window.rootViewController else { return }
         var top = root
-        while let presented = top.presentedViewController { top = presented }
+        while let presented = top.presentedViewController {
+            if presented is UIActivityViewController { return }
+            top = presented
+        }
+        if top is UIActivityViewController { return }
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         if let popover = controller.popoverPresentationController {
             popover.sourceView = top.view
