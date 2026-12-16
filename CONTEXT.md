@@ -152,6 +152,7 @@ README.md                        # 项目说明（功能、架构、截图、自
 ### 搜索页 `SearchView`
 
 - 顶部：自定义搜索框内嵌音源下拉 `SearchSource`（wy → tx → kw → kg → mg → aggregate，`@AppStorage("lx.searchSource")`）；工具栏只保留设置齿轮
+- 输入预测：`@FocusState` 聚焦且关键词非空时 250ms 防抖调用 `SearchService.suggestions(platform:keyword:limit:)`；网易云走 `/api/search/suggest/web` POST，QQ 音乐走 `smartbox_new.fcg`，酷我/酷狗/咪咕回退到搜索接口，聚合合并 QQ+网易云；`SearchSuggestion` 含 `text/query/kind`，点击后以 `query` 搜索并收起键盘；面板 `suggestionsVisible` 独立于焦点，焦点丢失延迟 150ms 清理以避开全局键盘收起手势
 - `SearchScope`：只有 `.songs` / `.playlists`（歌手选项已移除）
 - 关键词为空且无结果时显示 `ChartsBoardBrowser`（内嵌排行榜卡片）；搜索时显示分段 Picker（单曲/歌单）
 - 切换音源时保留关键词和当前结果，立即用新音源重搜；`search(reset:preserveResults:)` 在 `preserveResults == true` 时不先清空旧结果

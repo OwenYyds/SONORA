@@ -45,6 +45,10 @@ struct SearchView: View {
 
     @AppStorage("lx.preferredQuality") private var preferredQualityRaw = AudioQuality.k128.rawValue
     @State private var keyword = ""
+    @FocusState private var isSearchFocused: Bool
+    @State private var suggestions: [SearchSuggestion] = []
+    @State private var suggestionsVisible = false
+    @State private var suggestionTask: Task<Void, Never>?
     @State private var results: [MusicTrack] = []
     @State private var isSearching = false
     @State private var isLoadingMore = false
@@ -66,6 +70,14 @@ struct SearchView: View {
 
     private var currentSource: SearchSource {
         SearchSource(rawValue: searchSourceRaw) ?? .wy
+    }
+
+    private var trimmedKeyword: String {
+        keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var showSuggestions: Bool {
+        suggestionsVisible && !trimmedKeyword.isEmpty && !suggestions.isEmpty
     }
 
     /// 切换音源后保留当前关键词和结果，直接用新音源重新搜索。
@@ -97,23 +109,31 @@ struct SearchView: View {
             VStack(spacing: 0) {
                 searchBar
 
-                // 搜索时才显示类型切换；默认显示排行榜卡片时隐藏
-                if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyResults || isSearching {
-                    Picker("类型", selection: $scope) {
-                        ForEach(SearchScope.allCases) { item in
-                            Text(item.title).tag(item)
+                ZStack(alignment: .top) {
+                    VStack(spacing: 0) {
+                        // 搜索时才显示类型切换；默认显示排行榜卡片时隐藏
+                        if !trimmedKeyword.isEmpty || hasAnyResults || isSearching {
+                            Picker("类型", selection: $scope) {
+                                ForEach(SearchScope.allCases) { item in
+                                    Text(item.title).tag(item)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .padding(.bottom, 8)
+                        }
+
+                        if !hasAnyResults && !isSearching {
+                            emptyState
+                        } else {
+                            resultList
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 8)
-                }
 
-                if !hasAnyResults && !isSearching {
-                    emptyState
-                } else {
-                    resultList
+                    if showSuggestions {
+                        suggestionPanel
+                    }
                 }
             }
             .navigationTitle("音乐搜索")
@@ -133,6 +153,23 @@ struct SearchView: View {
                 let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
                 Task { await search(reset: true) }
+            }
+            .onChange(of: keyword) { _, newValue in
+                scheduleSuggestions(for: newValue)
+            }
+            .onChange(of: isSearchFocused) { _, focused in
+                if focused {
+                    scheduleSuggestions(for: keyword)
+                } else {
+                    suggestionTask?.cancel()
+                    // 给预测行点击留出处理时间：全局键盘收起手势会同时触发 resign。
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        guard !isSearchFocused else { return }
+                        suggestionsVisible = false
+                        suggestions = []
+                    }
+                }
             }
             .task {
                 #if DEBUG
@@ -205,7 +242,85 @@ struct SearchView: View {
                     downloads.dismissError()
                 }
             }
+            .onDisappear {
+                suggestionTask?.cancel()
+                suggestionsVisible = false
+            }
         }
+    }
+
+    private func scheduleSuggestions(for text: String) {
+        suggestionTask?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isSearchFocused, !trimmed.isEmpty else {
+            suggestionsVisible = false
+            suggestions = []
+            return
+        }
+        suggestionsVisible = true
+        let platform = currentSource.platform
+        suggestionTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            let items = await SearchService.shared.suggestions(
+                platform: platform,
+                keyword: trimmed,
+                limit: 10
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.trimmedKeyword == trimmed else { return }
+                self.suggestions = items
+            }
+        }
+    }
+
+    private func selectSuggestion(_ suggestion: SearchSuggestion) {
+        suggestionTask?.cancel()
+        suggestionsVisible = false
+        suggestions = []
+        isSearchFocused = false
+        keyword = suggestion.query
+        clearResults()
+        Task { await search(reset: true) }
+    }
+
+    private var suggestionPanel: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(suggestions) { item in
+                    Button {
+                        selectSuggestion(item)
+                    } label: {
+                        HStack(spacing: 0) {
+                            Text(item.text)
+                                .font(.system(size: 16))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(height: 46)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if item.id != suggestions.last?.id {
+                        Divider().padding(.leading, 16)
+                    }
+                }
+            }
+        }
+        .frame(height: min(CGFloat(suggestions.count) * 46, 360))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+        .zIndex(20)
     }
 
     /// 搜索框尾部内嵌音源选择；切换音源保留关键词与当前结果，并立即用新音源重搜。
@@ -220,12 +335,20 @@ struct SearchView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .focused($isSearchFocused)
                 .onSubmit {
+                    suggestionTask?.cancel()
+                    suggestionsVisible = false
+                    suggestions = []
+                    isSearchFocused = false
                     Task { await search(reset: true) }
                 }
 
             if !keyword.isEmpty {
                 Button {
+                    suggestionTask?.cancel()
+                    suggestionsVisible = false
+                    suggestions = []
                     keyword = ""
                     clearResults()
                 } label: {
@@ -245,8 +368,11 @@ struct SearchView: View {
                 ForEach(SearchSource.allCases) { item in
                     Button {
                         searchSourceRaw = item.rawValue
+                        suggestionsVisible = false
+                        suggestions = []
                         // 显式把目标音源传下去，避免 Menu 闭包捕获旧 @AppStorage 值时搜错源。
                         rerunSearchIfNeeded(source: item)
+                        if isSearchFocused { scheduleSuggestions(for: keyword) }
                     } label: {
                         if item.rawValue == searchSourceRaw {
                             Label(item.title, systemImage: "checkmark")

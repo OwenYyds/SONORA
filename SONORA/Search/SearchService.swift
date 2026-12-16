@@ -12,6 +12,29 @@ private func decodeJSON(_ data: Data) throws -> Any {
     }
 }
 
+/// 搜索框输入预测：展示文本与真正提交的查询词可以不同（例如“周杰伦全部歌曲”实际搜索“周杰伦”）。
+struct SearchSuggestion: Identifiable, Hashable {
+    enum Kind: String, Hashable {
+        case artist
+        case song
+        case keyword
+
+        var symbol: String {
+            switch self {
+            case .artist: return "music.mic"
+            case .song: return "music.note"
+            case .keyword: return "magnifyingglass"
+            }
+        }
+    }
+
+    let text: String
+    let query: String
+    let kind: Kind
+
+    var id: String { "\(kind.rawValue)|\(text)|\(query)" }
+}
+
 struct SearchService {
     static let shared = SearchService()
 
@@ -236,8 +259,15 @@ struct SearchService {
 
     // MARK: - HTTP
 
-    private func request(_ url: URL, headers: [String: String] = [:]) async throws -> Data {
+    private func request(
+        _ url: URL,
+        headers: [String: String] = [:],
+        method: String = "GET",
+        body: Data? = nil
+    ) async throws -> Data {
         var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
@@ -1565,5 +1595,174 @@ extension SearchService {
         let name = normalizeForMatch(track.name)
         let singer = normalizeForMatch(track.singer)
         return "\(name)|\(singer)"
+    }
+}
+
+// MARK: - Search suggestions
+
+extension SearchService {
+    /// 输入预测：指定平台优先走平台补全接口，失败时退回该平台搜索结果；
+    /// platform == nil 表示聚合搜索，合并 QQ 音乐 / 网易云的补全结果。
+    func suggestions(platform: MusicPlatform?, keyword: String, limit: Int = 10) async -> [SearchSuggestion] {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        if let platform {
+            let remote: [SearchSuggestion]
+            switch platform {
+            case .tx:
+                remote = await txSuggestions(keyword: trimmed, limit: limit)
+            case .wy:
+                remote = await wySuggestions(keyword: trimmed, limit: limit)
+            case .kw, .kg, .mg:
+                remote = []
+            }
+            if !remote.isEmpty { return dedupeSuggestions(remote, limit: limit) }
+            return await fallbackSuggestions(platform: platform, keyword: trimmed, limit: limit)
+        }
+
+        async let txTask = txSuggestions(keyword: trimmed, limit: limit)
+        async let wyTask = wySuggestions(keyword: trimmed, limit: limit)
+        let (txItems, wyItems) = await (txTask, wyTask)
+        var merged = txItems + wyItems
+        if merged.isEmpty {
+            async let kwTask = fallbackSuggestions(platform: .kw, keyword: trimmed, limit: limit)
+            async let kgTask = fallbackSuggestions(platform: .kg, keyword: trimmed, limit: limit)
+            let (kwItems, kgItems) = await (kwTask, kgTask)
+            merged = kwItems + kgItems
+        }
+        return dedupeSuggestions(merged, limit: limit)
+    }
+
+    private func txSuggestions(keyword: String, limit: Int) async -> [SearchSuggestion] {
+        var components = URLComponents(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")
+        components?.queryItems = [
+            URLQueryItem(name: "key", value: keyword),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "inCharset", value: "utf8"),
+            URLQueryItem(name: "outCharset", value: "utf-8"),
+            URLQueryItem(name: "uin", value: "0"),
+            URLQueryItem(name: "g_tk", value: "5381"),
+            URLQueryItem(name: "hostUin", value: "0"),
+            URLQueryItem(name: "notice", value: "0"),
+            URLQueryItem(name: "platform", value: "yqq.json"),
+            URLQueryItem(name: "needNewCode", value: "0"),
+        ]
+        guard let url = components?.url else { return [] }
+        do {
+            let data = try await request(url, headers: ["Referer": "https://y.qq.com/"])
+            guard let root = try decodeJSON(data) as? [String: Any],
+                  let payload = root["data"] as? [String: Any] else { return [] }
+            var result: [SearchSuggestion] = []
+
+            let singers = (payload["singer"] as? [String: Any])?["itemlist"] as? [[String: Any]] ?? []
+            for item in singers {
+                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                result.append(SearchSuggestion(text: name, query: name, kind: .artist))
+            }
+
+            let songs = (payload["song"] as? [String: Any])?["itemlist"] as? [[String: Any]] ?? []
+            for item in songs {
+                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                let singer = stringValue(item["singer"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = singer.isEmpty ? name : "\(singer) \(name)"
+                let query = singer.isEmpty ? name : "\(name) \(singer)"
+                result.append(SearchSuggestion(text: text, query: query, kind: .song))
+            }
+            return addingArtistAll(result, limit: limit)
+        } catch {
+            return []
+        }
+    }
+
+    private func wySuggestions(keyword: String, limit: Int) async -> [SearchSuggestion] {
+        guard let url = URL(string: "https://music.163.com/api/search/suggest/web") else { return [] }
+        var components = URLComponents()
+        components.queryItems = [
+            URLQueryItem(name: "s", value: keyword),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        guard let body = components.percentEncodedQuery?.data(using: .utf8) else { return [] }
+        do {
+            let data = try await request(
+                url,
+                headers: [
+                    "Referer": "https://music.163.com/",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                ],
+                method: "POST",
+                body: body
+            )
+            guard let root = try decodeJSON(data) as? [String: Any],
+                  let result = root["result"] as? [String: Any] else { return [] }
+            var suggestions: [SearchSuggestion] = []
+
+            let artists = result["artists"] as? [[String: Any]] ?? []
+            for item in artists {
+                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                suggestions.append(SearchSuggestion(text: name, query: name, kind: .artist))
+            }
+
+            let songs = result["songs"] as? [[String: Any]] ?? []
+            for item in songs {
+                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                let singerNames = (item["artists"] as? [[String: Any]] ?? [])
+                    .compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let singer = singerNames.joined(separator: "、")
+                let text = singer.isEmpty ? name : "\(singer) \(name)"
+                let query = singer.isEmpty ? name : "\(name) \(singer)"
+                suggestions.append(SearchSuggestion(text: text, query: query, kind: .song))
+            }
+            return addingArtistAll(suggestions, limit: limit)
+        } catch {
+            return []
+        }
+    }
+
+    private func fallbackSuggestions(platform: MusicPlatform, keyword: String, limit: Int) async -> [SearchSuggestion] {
+        async let artistsTask = try? await searchArtists(platform: platform, keyword: keyword, page: 1, limit: 5)
+        async let songsTask = try? await search(platform: platform, keyword: keyword, page: 1, limit: 6)
+        let (artists, songs) = await (artistsTask ?? [], songsTask ?? [])
+        var result: [SearchSuggestion] = []
+
+        for artist in artists {
+            let name = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            result.append(SearchSuggestion(text: name, query: name, kind: .artist))
+        }
+        for track in songs {
+            let name = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let singer = track.singer.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = singer.isEmpty ? name : "\(singer) \(name)"
+            let query = singer.isEmpty ? name : "\(name) \(singer)"
+            result.append(SearchSuggestion(text: text, query: query, kind: .song))
+        }
+        return addingArtistAll(result, limit: limit)
+    }
+
+    private func addingArtistAll(_ items: [SearchSuggestion], limit: Int) -> [SearchSuggestion] {
+        var result = items
+        let artists = items.filter { $0.kind == .artist }.prefix(2)
+        for artist in artists {
+            result.append(SearchSuggestion(text: "\(artist.text)全部歌曲", query: artist.query, kind: .keyword))
+        }
+        return dedupeSuggestions(result, limit: limit)
+    }
+
+    private func dedupeSuggestions(_ items: [SearchSuggestion], limit: Int) -> [SearchSuggestion] {
+        var seen = Set<String>()
+        var result: [SearchSuggestion] = []
+        for item in items {
+            guard seen.insert(item.text).inserted else { continue }
+            result.append(item)
+            if result.count >= limit { break }
+        }
+        return result
     }
 }
