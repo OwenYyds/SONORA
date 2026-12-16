@@ -156,41 +156,32 @@ extension View {
     }
 }
 
-/// 用 UIKit 直接弹出系统分享面板，适用于 Menu / 列表行 / 播放页等任意位置。
+/// 全局分享状态：由根视图承载系统分享 sheet，避免 SwiftUI Menu 关闭时把临时分享面板一起销毁。
 @MainActor
-enum SharePresenter {
-    static func present(_ url: URL, delay: TimeInterval = 0.35) {
-        Task { @MainActor in
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            }
-            presentNow(url)
-        }
+final class ShareCenter: ObservableObject {
+    static let shared = ShareCenter()
+
+    struct Item: Identifiable {
+        let id = UUID()
+        let url: URL
     }
 
-    private static func presentNow(_ url: URL) {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
-        // 避免选到 SwiftUI Menu / ContextMenu 的临时高 level 窗口：它们关闭时会把分享面板一起带走。
-        let normalWindows = scene.windows.filter { $0.windowLevel == .normal && $0.rootViewController != nil }
-        guard let window = normalWindows.first(where: { $0.isKeyWindow })
-                ?? normalWindows.first
-                ?? scene.windows.first(where: { $0.rootViewController != nil }),
-              let root = window.rootViewController else { return }
-        var top = root
-        while let presented = top.presentedViewController {
-            if presented is UIActivityViewController { return }
-            top = presented
-        }
-        if top is UIActivityViewController { return }
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        if let popover = controller.popoverPresentationController {
-            popover.sourceView = top.view
-            popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
-            popover.permittedArrowDirections = []
-        }
-        top.present(controller, animated: true)
+    @Published var item: Item?
+
+    func present(_ url: URL) {
+        item = Item(url: url)
     }
+}
+
+/// 系统分享面板，作为根视图的稳定 sheet 内容展示。
+struct ActivityShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 /// 已下载歌曲的分享按钮：异步准备内嵌封面和歌词的临时文件，再弹出系统分享面板。
@@ -207,10 +198,14 @@ struct ShareSongButton: View {
             TipCenter.shared.show("正在准备分享…", symbol: "square.and.arrow.up", tint: .blue)
             Task {
                 let url = await downloads.prepareShareURL(for: track, source: sources)
+                if url != nil {
+                    // 等待 SwiftUI Menu 关闭动画结束，再由根视图弹出稳定的分享 sheet。
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
                 await MainActor.run {
                     isPreparing = false
                     if let url {
-                        SharePresenter.present(url)
+                        ShareCenter.shared.present(url)
                     } else {
                         TipCenter.shared.error("分享文件准备失败")
                     }

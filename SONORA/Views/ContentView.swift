@@ -34,6 +34,7 @@ struct ContentView: View {
     #endif
     @StateObject private var model = BottomChromeModel()
     @StateObject private var playerPresentation = PlayerPresentationModel()
+    @StateObject private var shareCenter = ShareCenter.shared
     @Namespace private var playerNamespace
 
     private var tabSelection: Binding<AppTab> {
@@ -151,6 +152,9 @@ struct ContentView: View {
         .overlay {
             // 全局规则：tips / 确认框统一显示在屏幕居中偏上
             TipOverlay()
+        }
+        .sheet(item: $shareCenter.item) { item in
+            ActivityShareSheet(url: item.url)
         }
         .overlay(alignment: .top) {
             if let message = coordinator.transientMessage {
