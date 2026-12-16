@@ -11,12 +11,6 @@ final class PlayerPresentationModel: ObservableObject {
     @Published var hidesMiniPlayer = false
     /// 系统底部配件当前是否为折叠的 inline 形态。
     @Published var miniPlayerIsCompact = false
-    /// 播放页收起完成后触发 mini player 的弹出动效。
-    @Published var miniPlayerRevealToken = UUID()
-
-    func triggerMiniPlayerReveal() {
-        miniPlayerRevealToken = UUID()
-    }
 
     func updateMiniPlayerCompact(_ compact: Bool) {
         guard compact != miniPlayerIsCompact else { return }
@@ -80,7 +74,6 @@ struct ContentView: View {
                 isPresented: $playerPresentation.isPresented,
                 isHidden: playerPresentation.hidesMiniPlayer,
                 namespace: playerNamespace,
-                revealToken: playerPresentation.miniPlayerRevealToken,
                 onFrameChange: { frame in
                     playerPresentation.updateMiniPlayerFrame(frame)
                 },
@@ -312,6 +305,7 @@ private struct PlayerOverlayShell: View {
 
     @State private var shellVisible = false
     @State private var shellExpanded = false
+    @State private var contentOpacity: Double = 0
 
     private let spring = Animation.spring(response: 0.50, dampingFraction: 0.88)
 
@@ -335,10 +329,7 @@ private struct PlayerOverlayShell: View {
         let contentScale = max(0.84, min(0.96, miniLocal.width / max(1, fullSize.width)))
         let contentCenter = shellExpanded
             ? CGPoint(x: fullSize.width * 0.5, y: fullSize.height * 0.5)
-            : CGPoint(
-                x: shellFrame.width * 0.5,
-                y: (fullSize.height * contentScale) * 0.5 - (safeTop + 10) * contentScale
-            )
+            : CGPoint(x: shellFrame.width * 0.5, y: shellFrame.height * 0.5)
         // 展开后不再裁剪圆角，避免播放页背景/UIKit 图层在屏幕边缘露出底层内容。
         let cornerRadius = shellExpanded
             ? 0
@@ -355,13 +346,7 @@ private struct PlayerOverlayShell: View {
                 .ignoresSafeArea(edges: .bottom)
                 .scaleEffect(shellExpanded ? 1 : contentScale)
                 .position(x: contentCenter.x, y: contentCenter.y)
-                .opacity(shellExpanded ? 1 : 0)
-                .animation(
-                    shellExpanded
-                        ? .easeOut(duration: 0.20).delay(0.12)
-                        : .easeIn(duration: 0.16).delay(0.24),
-                    value: shellExpanded
-                )
+                .opacity(contentOpacity)
         }
         .frame(width: shellFrame.width, height: shellFrame.height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -372,6 +357,7 @@ private struct PlayerOverlayShell: View {
         .onAppear {
             shellVisible = presentation.isPresented
             shellExpanded = presentation.isPresented
+            contentOpacity = presentation.isPresented ? 1 : 0
             presentation.hidesMiniPlayer = false
         }
         .onChange(of: presentation.isPresented) { _, presented in
@@ -381,14 +367,21 @@ private struct PlayerOverlayShell: View {
                 // 先让 shell 在 mini player 位置出现一帧，再展开，避免直接跳到全屏。
                 DispatchQueue.main.async {
                     withAnimation(spring) { shellExpanded = true }
+                    withAnimation(.easeOut(duration: 0.20).delay(0.12)) {
+                        contentOpacity = 1
+                    }
                 }
             } else {
+                // 收起时 shell 先缩回 mini player 位置，播放页保持可见到末段再淡出，
+                // 视觉上是整页回到 mini player，而不是提前消失。
                 withAnimation(spring) { shellExpanded = false }
+                withAnimation(.easeInOut(duration: 0.12).delay(0.42)) {
+                    contentOpacity = 0
+                }
                 Task {
                     try? await Task.sleep(nanoseconds: 560_000_000)
                     guard !presentation.isPresented else { return }
                     shellVisible = false
-                    presentation.triggerMiniPlayerReveal()
                 }
             }
         }
