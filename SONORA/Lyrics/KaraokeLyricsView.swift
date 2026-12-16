@@ -71,6 +71,8 @@ final class KaraokeLyricsUIView: UIView {
     private var isUserScrolling = false
     private var autoAlignSuspended = false
     private var autoAlignResumeAt: CFTimeInterval = 0
+    private var blurLoadingIndices: Set<Int> = []
+    private var visibleNodeIndices: Set<Int> = []
 
     private let horizontalInset: CGFloat = 20
     private let lineSpacing: CGFloat = 18
@@ -260,6 +262,9 @@ final class KaraokeLyricsUIView: UIView {
         isUserScrolling = false
         autoAlignSuspended = false
         autoAlignResumeAt = 0
+        blurToken = UUID()
+        blurLoadingIndices.removeAll()
+        visibleNodeIndices.removeAll()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentView.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
@@ -296,18 +301,52 @@ final class KaraokeLyricsUIView: UIView {
         lastTime = -1
         sync(force: true)
         updateBlurLevels()
+        updateVisibleNodes()
+    }
 
-        // 在后台批量生成每行的高斯模糊快照，完成后回到主线程挂到 blurLayer。
-        blurToken = UUID()
+    /// 只保留视口（含 overscan）内的歌词节点渲染和模糊快照，降低长歌词的内存与图层开销。
+    private func updateVisibleNodes() {
+        guard !lineNodes.isEmpty, scrollView.bounds.height > 0 else { return }
+        let overscan = max(160, scrollView.bounds.height * 0.5)
+        let visibleRect = CGRect(
+            x: 0,
+            y: scrollView.contentOffset.y - overscan,
+            width: max(1, scrollView.bounds.width),
+            height: scrollView.bounds.height + overscan * 2
+        )
+        let newVisible = Set(lineNodes.indices.filter { visibleRect.intersects(lineNodes[$0].container.frame) })
+        guard newVisible != visibleNodeIndices else { return }
+        let previous = visibleNodeIndices
+        visibleNodeIndices = newVisible
+
+        for index in previous.subtracting(newVisible) {
+            guard index < lineNodes.count else { continue }
+            let node = lineNodes[index]
+            node.container.isHidden = true
+            node.releaseBlurImages()
+        }
+        for index in newVisible {
+            guard index < lineNodes.count else { continue }
+            let node = lineNodes[index]
+            node.container.isHidden = false
+            if node.needsBlurImages, !blurLoadingIndices.contains(index) {
+                enqueueBlurGeneration(for: node, index: index)
+            }
+        }
+    }
+
+    private func enqueueBlurGeneration(for node: LyricLineNode, index: Int) {
+        blurLoadingIndices.insert(index)
         let token = blurToken
-        let nodes = lineNodes
         let view = self
         Task.detached(priority: .utility) {
-            for node in nodes {
-                let images = node.makeBlurredImages()
-                guard !images.isEmpty else { continue }
-                await MainActor.run {
-                    guard view.blurToken == token else { return }
+            let images = node.makeBlurredImages()
+            await MainActor.run {
+                guard view.blurToken == token else { return }
+                view.blurLoadingIndices.remove(index)
+                if images.isEmpty {
+                    node.markBlurGenerationFailed()
+                } else if !node.container.isHidden {
                     node.applyBlurImages(images)
                 }
             }
@@ -544,6 +583,10 @@ final class KaraokeLyricsUIView: UIView {
 }
 
 extension KaraokeLyricsUIView: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateVisibleNodes()
+    }
+
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         isUserScrolling = true
         autoAlignSuspended = true
@@ -615,6 +658,7 @@ private final class LyricLineNode {
     private let blurLayer = CALayer()
     private var blurImages: [CGImage] = []
     private var blurLevel = 0
+    private var blurGenerationFailed = false
     private var baseLayers: [BaseToken] = []
     private var translationLayer: CATextLayer?
     private var romanizationLayer: CATextLayer?
@@ -1094,7 +1138,23 @@ private final class LyricLineNode {
         return result
     }
 
+    var needsBlurImages: Bool {
+        blurImages.isEmpty && !blurGenerationFailed
+    }
+
+    func markBlurGenerationFailed() {
+        blurGenerationFailed = true
+    }
+
+    func releaseBlurImages() {
+        guard !blurImages.isEmpty else { return }
+        blurImages.removeAll(keepingCapacity: false)
+        blurLayer.contents = nil
+        if !isActive { applyCurrentVisibility() }
+    }
+
     func applyBlurImages(_ images: [CGImage]) {
+        blurGenerationFailed = false
         blurImages = images
         if !isActive { applyCurrentVisibility() }
     }
