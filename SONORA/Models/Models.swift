@@ -1245,12 +1245,12 @@ private enum SyncMode {
 
     var clientMode: String {
         switch self {
-        // 以 LX 服务端视角命名：local 是服务端，remote 是当前客户端。
-        // 服务端用 local 覆盖 remote，客户端收到远端完整数据。
-        case .pull: return "overwrite_local_remote_full"
-        // 客户端完整数据覆盖服务端，服务端不返回列表数据。
-        case .push: return "overwrite_remote_local_full"
-        // 服务端执行合并，remote（当前客户端）优先；合并结果会回传给客户端。
+        // LX 客户端视角：remote 是云端/服务端，local 是本机。
+        // 云端完整数据覆盖本机，服务端回传云端歌单。
+        case .pull: return "overwrite_remote_local_full"
+        // 本机完整数据覆盖云端，服务端不返回列表数据。
+        case .push: return "overwrite_local_remote_full"
+        // 云端执行合并，合并结果回传给本机。
         case .merge: return "merge_remote_local"
         }
     }
@@ -1701,7 +1701,7 @@ final class LXSyncManager: ObservableObject {
                 if store.playlists.isEmpty {
                     status = "云端没有歌单数据，本机保持为空"
                 } else {
-                    status = "云端没有歌单数据，已上传本机歌单（\(store.playlists.count) 个）"
+                    status = "云端没有返回歌单数据"
                 }
                 return
             }
