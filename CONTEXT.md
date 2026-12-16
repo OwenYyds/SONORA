@@ -26,6 +26,7 @@
   - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。LRC 行级歌词改为整行连续扫光（不再在每个字/词边界出现暗缝），基础文本与高亮按同一 token 坐标建层；普通句子唱到下一句开始，明显长间奏（>4.5s）提前收句并至少留 2.1s 给间奏三点；非当前行在后台生成 3 档 1x 真实 `CIGaussianBlur` 快照，按距当前行距离分级模糊，手动滚动时临时恢复清晰；手动滚动暂停自动跟随，结束后 500ms 恢复；滚动弹簧按行间隔/Seek/间奏动态调整；间奏三点带扩散、呼吸、收束淡出。
   - P2：歌词换行改为动态规划平衡算法（标点/空格/CJK 词界优先）；逐词时间戳做有限性、单调性与行区间校验；支持 `rlyric` / `romalrc` 音译及 TTML 音译 span，并在翻译下方显示，网易云曲目在音源未返回音译时按 songmid 直接补齐；歌词节点按视口 + overscan 裁剪，视口外释放高斯模糊快照，重新进入时懒加载。
   - P3：TTML 支持多语言翻译优选（优先 zh-Hans/zh-CN）、对唱 agent 交替识别与右对齐、`x-bg` 背景人声、`tts:ruby` Ruby 注音；主歌词按 token 增加辉光/上浮强调；基础暗层与高亮亮层交叉淡入，避免高亮突然出现。
+  - P4：TTML agent 类型（person/group/other）完整参与对唱判定；背景人声改为按逐词时间建层并独立扫光；Ruby 按音节拆层并做缩放/辉光动画；长音非 Ruby 词在行内拆成字符 token 做逐字符强调，换行仍按完整词边界计算。
   - 转场优化：播放页本身为全屏页面（背景覆盖状态栏和底部 Tab 栏，内容通过 `topSafeAreaInset` 避开状态栏）；外层 shell 以 mini player 胶囊矩形为起点/终点，在 mini player 与全屏之间缩放/裁剪展开与收起；播放页内容在 shell 内轻微缩放 + 淡入淡出，待播清单与播放页同层级整体移动；收起时 shell 底部的 mini player 快照淡入，同时通过 `hidesMiniPlayer` 隐藏真实 mini player，动画结束后隐藏 shell 并同一帧恢复真实 mini player；播放页内容与快照的淡出/淡入时间错开，避免末尾重影（参考 GlowMusic 的 snapshot handoff，不再做 mini player 抖动/回弹，也不会两层重叠）。歌词始终使用同一 CALayer 视图（不切快照），动画前先同步当前行；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
   - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 4 个径向柔焦光斑，bass/lowMid/highMid/treble 各自驱动缩放与透明度，快起慢落包络 + 中心低频脉冲；无封面时用渐变兜底）；不使用节拍环/闪白；能量归一化使用 sqrt 保留动态范围，并降低浅色 scrim 让律动可见。
   - 稳定性/性能：`LyricsController` 增加已解析歌词 LRU；歌词/背景 DisplayLink 使用弱代理；`PlaybackCoordinator` 用 generation token 丢弃过期异步兜底；播放器旧 item 回调做当前 item 校验；下载/歌单批量删除只落盘一次；媒体库快照缓存键覆盖歌曲顺序与下载元数据。
