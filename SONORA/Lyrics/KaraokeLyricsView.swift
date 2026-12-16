@@ -635,6 +635,17 @@ private final class LyricLineNode {
 
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
         let normalizedWords = Self.splitLongWords(line.words, maxWidth: width, font: font)
+        let tokenWidths = normalizedWords.map { word in
+            max(1, ceil((word.text as NSString).size(withAttributes: attributes).width))
+        }
+        // 参考 AMLL 的 calcBalancedBreaks：动态规划让各行长度尽量均衡，
+        // 并优先在标点/空格/CJK 词界换行，避免最后一行只剩一两个词。
+        let breaks = Self.balancedBreaks(
+            texts: normalizedWords.map(\.text),
+            widths: tokenWidths,
+            maxWidth: width
+        )
+        let breakSet = Set(breaks)
 
         var rows: [Row] = []
         var tokens: [Token] = []
@@ -642,10 +653,10 @@ private final class LyricLineNode {
         var x: CGFloat = 0
         var y: CGFloat = 0
 
-        for word in normalizedWords {
+        for (index, word) in normalizedWords.enumerated() {
             let text = word.text
-            let tokenWidth = max(1, ceil((text as NSString).size(withAttributes: attributes).width))
-            if x > 0, x + tokenWidth > width {
+            let tokenWidth = tokenWidths[index]
+            if x > 0, breakSet.contains(index) || x + tokenWidth > width {
                 rows.append(Row(text: rowTokens.map(\.text).joined(), y: y, height: rowHeight))
                 rowTokens.removeAll(keepingCapacity: true)
                 x = 0
@@ -696,6 +707,78 @@ private final class LyricLineNode {
         container.addSublayer(crispContainer)
 
         buildBaseLayers(rowsHeight: rowsHeight)
+    }
+
+    private static let breakPunctuation: Set<Character> = [
+        ",", ";", ":", "!", "?", "，", "。", "；", "：", "！", "？", "、",
+        "）", "】", "》", "」", "』", "’", "”", ")", "]", "}", ">", "~", "…",
+    ]
+
+    private static func isCJKToken(_ text: String) -> Bool {
+        guard let scalar = text.unicodeScalars.first?.value else { return false }
+        return (0x4E00...0x9FFF).contains(scalar)
+            || (0x3400...0x4DBF).contains(scalar)
+            || (0x3040...0x30FF).contains(scalar)
+            || (0xAC00...0xD7AF).contains(scalar)
+    }
+
+    private static func balancedBreaks(texts: [String], widths: [CGFloat], maxWidth: CGFloat) -> [Int] {
+        let n = texts.count
+        guard n > 0, maxWidth > 0 else { return [] }
+        var prefix = [CGFloat](repeating: 0, count: n + 1)
+        for i in 0..<n { prefix[i + 1] = prefix[i] + widths[i] }
+        guard prefix[n] > maxWidth else { return [] }
+
+        let cjkPenalty = pow(maxWidth * 0.15, 2)
+        let normalPenalty = pow(maxWidth * 0.5, 2)
+        let punctuationReward = pow(maxWidth * 0.6, 2)
+        let spaceReward = pow(maxWidth * 0.4, 2)
+
+        var dp = [CGFloat](repeating: .greatestFiniteMagnitude, count: n + 1)
+        var nextBreak = [Int](repeating: -1, count: n + 1)
+        dp[n] = 0
+
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in (i + 1)...n {
+                let w = prefix[j] - prefix[i]
+                let lineCost: CGFloat
+                if w > maxWidth {
+                    guard j == i + 1 else { continue }
+                    lineCost = pow(w - maxWidth, 2) * 1000
+                } else {
+                    lineCost = pow(maxWidth - w, 2)
+                }
+
+                var breakPenalty: CGFloat = 0
+                if j < n {
+                    let prev = texts[j - 1]
+                    if let last = prev.last, breakPunctuation.contains(last) {
+                        breakPenalty = -punctuationReward
+                    } else if let last = prev.last, last.isWhitespace {
+                        breakPenalty = -spaceReward
+                    } else if isCJKToken(texts[j]) {
+                        breakPenalty = cjkPenalty
+                    } else {
+                        breakPenalty = normalPenalty
+                    }
+                }
+
+                let total = lineCost + breakPenalty + dp[j]
+                if total < dp[i] {
+                    dp[i] = total
+                    nextBreak[i] = j
+                }
+            }
+        }
+
+        var breaks: [Int] = []
+        var current = 0
+        while current < n {
+            guard nextBreak[current] > current else { break }
+            current = nextBreak[current]
+            if current > 0, current < n { breaks.append(current) }
+        }
+        return breaks
     }
 
     private static func splitLongWords(_ words: [LyricWord], maxWidth: CGFloat, font: UIFont) -> [LyricWord] {
