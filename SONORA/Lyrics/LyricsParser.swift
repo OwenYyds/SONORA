@@ -9,6 +9,7 @@ enum LyricsParser {
         var text: String
         var words: [LyricWord]
         var translation: String?
+        var romanization: String? = nil
     }
 
     private struct TimedText {
@@ -20,11 +21,13 @@ enum LyricsParser {
         lyric: String,
         translation: String? = nil,
         wordLyric: String? = nil,
+        romanization: String? = nil,
         duration: Double? = nil
     ) -> LyricsDocument? {
         let lyric = lyric.trimmingCharacters(in: .whitespacesAndNewlines)
         let wordLyric = (wordLyric ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let translation = (translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let romanization = (romanization ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let validDuration = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
 
         var rawLines: [RawLine] = []
@@ -72,6 +75,7 @@ enum LyricsParser {
         rawLines = rawLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
         let translations = parseTimedText(translation)
+        let romanizations = parseTimedText(romanization)
         var lines: [LyricLine] = []
         lines.reserveCapacity(rawLines.count)
 
@@ -126,7 +130,8 @@ enum LyricsParser {
             words = sanitizeWords(words, lineStart: raw.start, lineEnd: lineEnd)
 
             let text = raw.text.isEmpty ? words.map(\.text).joined() : raw.text
-            let translationText = raw.translation ?? nearestTranslation(for: raw.start, in: translations)
+            let translationText = raw.translation ?? nearestTimedText(for: raw.start, in: translations)
+            let romanizationText = raw.romanization ?? nearestTimedText(for: raw.start, in: romanizations)
             lines.append(
                 LyricLine(
                     id: index,
@@ -134,7 +139,8 @@ enum LyricsParser {
                     end: lineEnd,
                     text: text,
                     words: words,
-                    translation: translationText
+                    translation: translationText,
+                    romanization: romanizationText
                 )
             )
         }
@@ -328,6 +334,7 @@ enum LyricsParser {
             var directText: String = ""
             var words: [LyricWord] = []
             var translation: String = ""
+            var romanization: String = ""
         }
 
         var lines: [RawLine] = []
@@ -383,8 +390,11 @@ enum LyricsParser {
                 let span = spanStack.removeLast()
                 let content = span.text
                 if content.isEmpty { return }
-                if span.role.contains("translation") || span.role.contains("x-translation") {
+                let role = span.role.lowercased()
+                if role.contains("translation") || role.contains("x-translation") {
                     paragraph?.translation += content
+                } else if role.contains("roman") || role.contains("x-roman") {
+                    paragraph?.romanization += content
                 } else {
                     let start = span.start ?? paragraph?.start ?? 0
                     let end = span.end ?? start
@@ -402,13 +412,15 @@ enum LyricsParser {
                 let start = p.start ?? p.words.first?.start ?? 0
                 let end = p.end ?? p.words.last?.end
                 let translation = p.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+                let romanization = p.romanization.trimmingCharacters(in: .whitespacesAndNewlines)
                 lines.append(
                     RawLine(
                         start: start,
                         end: end,
                         text: content,
                         words: p.words,
-                        translation: translation.isEmpty ? nil : translation
+                        translation: translation.isEmpty ? nil : translation,
+                        romanization: romanization.isEmpty ? nil : romanization
                     )
                 )
                 paragraph = nil
@@ -447,7 +459,7 @@ enum LyricsParser {
         return result
     }
 
-    private static func nearestTranslation(for time: Double, in items: [TimedText]) -> String? {
+    private static func nearestTimedText(for time: Double, in items: [TimedText]) -> String? {
         var best: (distance: Double, text: String)?
         for item in items {
             let distance = abs(item.time - time)

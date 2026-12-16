@@ -17,6 +17,7 @@ struct LyricLine: Identifiable, Equatable {
     let text: String
     let words: [LyricWord]
     var translation: String?
+    var romanization: String? = nil
 }
 
 /// 解析后的歌词文档。值类型，便于跨任务传递与缓存。

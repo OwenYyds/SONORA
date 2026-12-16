@@ -59,11 +59,13 @@ final class LyricsController: ObservableObject {
             let lyric = (payload["lyric"] as? String) ?? ""
             let translation = (payload["tlyric"] as? String) ?? ""
             let wordLyric = (payload["lxlyric"] as? String) ?? ""
+            let romanization = (payload["rlyric"] as? String) ?? (payload["romalrc"] as? String) ?? ""
 
             guard let parsed = LyricsParser.parse(
                 lyric: lyric,
                 translation: translation,
                 wordLyric: wordLyric,
+                romanization: romanization,
                 duration: track.duration > 0 ? track.duration : nil
             ) else {
                 document = nil

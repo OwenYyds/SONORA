@@ -607,12 +607,17 @@ private final class LyricLineNode {
     private let rowHeight: CGFloat
     private let translationHeight: CGFloat
     private let translationText: String?
+    private let romanizationHeight: CGFloat
+    private let romanizationText: String?
+    private let translationY: CGFloat
+    private let romanizationY: CGFloat
     private let crispContainer = CALayer()
     private let blurLayer = CALayer()
     private var blurImages: [CGImage] = []
     private var blurLevel = 0
     private var baseLayers: [BaseToken] = []
     private var translationLayer: CATextLayer?
+    private var romanizationLayer: CATextLayer?
     private var highlights: [Highlight] = []
     private var highlightRows: [HighlightRow] = []
     private var isActive = false
@@ -686,13 +691,39 @@ private final class LyricLineNode {
         } else {
             translationHeight = 0
         }
+        let romanization = line.romanization?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let romanizationText = (romanization?.isEmpty ?? true) ? nil : romanization
+        let romanizationHeight: CGFloat
+        if let romanizationText {
+            let rect = (romanizationText as NSString).boundingRect(
+                with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: translationFont],
+                context: nil
+            )
+            romanizationHeight = ceil(rect.height) + 2
+        } else {
+            romanizationHeight = 0
+        }
+        let translationY = rowsHeight + 4
+        let romanizationY = translationY + (translationText == nil ? 0 : translationHeight + 2)
 
         self.rows = rows
         self.tokens = tokens
         self.translationText = translationText
         self.translationHeight = translationHeight
+        self.romanizationText = romanizationText
+        self.romanizationHeight = romanizationHeight
+        self.translationY = translationY
+        self.romanizationY = romanizationY
         self.rowsHeight = rowsHeight
-        self.height = rowsHeight + (translationText == nil ? 0 : 4 + translationHeight)
+        if romanizationText != nil {
+            self.height = romanizationY + romanizationHeight
+        } else if translationText != nil {
+            self.height = translationY + translationHeight
+        } else {
+            self.height = rowsHeight
+        }
         self.usesContinuousHighlight = !normalizedWords.isEmpty && normalizedWords.allSatisfy { $0.isEstimated }
         self.container.masksToBounds = false
 
@@ -842,12 +873,25 @@ private final class LyricLineNode {
                 .font: translationFont,
                 .foregroundColor: UIColor.label.withAlphaComponent(0.45),
             ])
-            layer.frame = CGRect(x: 0, y: rowsHeight + 4, width: width, height: translationHeight)
+            layer.frame = CGRect(x: 0, y: translationY, width: width, height: translationHeight)
             layer.contentsScale = contentsScale
             layer.isWrapped = true
             layer.alignmentMode = .left
             crispContainer.addSublayer(layer)
             translationLayer = layer
+        }
+        if let romanizationText {
+            let layer = CATextLayer()
+            layer.string = NSAttributedString(string: romanizationText, attributes: [
+                .font: translationFont,
+                .foregroundColor: UIColor.label.withAlphaComponent(0.38),
+            ])
+            layer.frame = CGRect(x: 0, y: romanizationY, width: width, height: romanizationHeight)
+            layer.contentsScale = contentsScale
+            layer.isWrapped = true
+            layer.alignmentMode = .left
+            crispContainer.addSublayer(layer)
+            romanizationLayer = layer
         }
         CATransaction.commit()
     }
@@ -880,6 +924,12 @@ private final class LyricLineNode {
             translationLayer.string = NSAttributedString(string: translationText, attributes: [
                 .font: translationFont,
                 .foregroundColor: UIColor.label.withAlphaComponent(active ? 0.78 : 0.38),
+            ])
+        }
+        if let romanizationLayer, let romanizationText {
+            romanizationLayer.string = NSAttributedString(string: romanizationText, attributes: [
+                .font: translationFont,
+                .foregroundColor: UIColor.label.withAlphaComponent(active ? 0.68 : 0.32),
             ])
         }
         if active {
@@ -1010,7 +1060,19 @@ private final class LyricLineNode {
                 ]
                 NSAttributedString(string: translationText, attributes: translationAttributes)
                     .draw(
-                        with: CGRect(x: 0, y: rowsHeight + 4, width: width, height: translationHeight),
+                        with: CGRect(x: 0, y: translationY, width: width, height: translationHeight),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        context: nil
+                    )
+            }
+            if let romanizationText {
+                let romanizationAttributes: [NSAttributedString.Key: Any] = [
+                    .font: translationFont,
+                    .foregroundColor: blurTextColor.withAlphaComponent(0.42),
+                ]
+                NSAttributedString(string: romanizationText, attributes: romanizationAttributes)
+                    .draw(
+                        with: CGRect(x: 0, y: romanizationY, width: width, height: romanizationHeight),
                         options: [.usesLineFragmentOrigin, .usesFontLeading],
                         context: nil
                     )

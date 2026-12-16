@@ -239,6 +239,7 @@ enum LyricProvider {
                 URLQueryItem(name: "lv", value: "1"),
                 URLQueryItem(name: "kv", value: "1"),
                 URLQueryItem(name: "tv", value: "-1"),
+                URLQueryItem(name: "rv", value: "1"),
             ]
             guard let url = components?.url,
                   let data = try? await request(url, headers: ["Referer": "https://music.163.com/"]),
@@ -246,9 +247,11 @@ enum LyricProvider {
             let lyric = (root["lrc"] as? [String: Any])?["lyric"] as? String ?? ""
             guard !lyric.isEmpty else { continue }
             let translation = (root["tlyric"] as? [String: Any])?["lyric"] as? String ?? ""
+            let romanization = (root["romalrc"] as? [String: Any])?["lyric"] as? String ?? ""
             DebugLog.write("[LYRIC] netease api \(match.songmid)")
             var payload: [String: Any] = ["lyric": lyric]
             if !translation.isEmpty { payload["tlyric"] = translation }
+            if !romanization.isEmpty { payload["romalrc"] = romanization }
             return payload
         }
         throw AppError.message("暂无歌词")
