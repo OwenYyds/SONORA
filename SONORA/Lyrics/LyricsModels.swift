@@ -67,6 +67,27 @@ struct LyricsDocument: Equatable {
     }
 }
 
+/// 歌词语言判断：翻译开关只影响非中文歌词，中文原文保持原样。
+enum LyricsLanguage {
+    static func isChinese(_ text: String) -> Bool {
+        var han = 0
+        var otherLetters = 0
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if (0x3040...0x30FF).contains(value) || (0xAC00...0xD7AF).contains(value) {
+                return false
+            }
+            if (0x4E00...0x9FFF).contains(value) || (0x3400...0x4DBF).contains(value) {
+                han += 1
+            } else if CharacterSet.letters.contains(scalar) {
+                otherLetters += 1
+            }
+        }
+        guard han > 0 else { return false }
+        return Double(han) / Double(han + otherLetters) >= 0.6
+    }
+}
+
 enum LyricsStatus: Equatable {
     case idle
     case loading

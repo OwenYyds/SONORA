@@ -13,6 +13,7 @@ struct KaraokeLyricsView: UIViewRepresentable {
     var isFullscreen: Bool = false
     var isTransitioning: Bool = false
     var isPageTransitioning: Bool = false
+    var showsTranslation: Bool = false
     var onSetFullscreen: ((Bool) -> Void)? = nil
     var onSeek: ((Double) -> Void)? = nil
 
@@ -23,7 +24,8 @@ struct KaraokeLyricsView: UIViewRepresentable {
         view.isFullscreen = isFullscreen
         view.isTransitioning = isTransitioning
         view.isPageTransitioning = isPageTransitioning
-        view.update(document: document, player: player, isActive: isActive)
+        view.showsTranslation = showsTranslation
+        view.update(document: document, player: player, isActive: isActive, showsTranslation: showsTranslation)
         return view
     }
 
@@ -33,7 +35,7 @@ struct KaraokeLyricsView: UIViewRepresentable {
         uiView.isFullscreen = isFullscreen
         uiView.isTransitioning = isTransitioning
         uiView.isPageTransitioning = isPageTransitioning
-        uiView.update(document: document, player: player, isActive: isActive)
+        uiView.update(document: document, player: player, isActive: isActive, showsTranslation: showsTranslation)
     }
 
     static func dismantleUIView(_ uiView: KaraokeLyricsUIView, coordinator: ()) {
@@ -49,6 +51,7 @@ final class KaraokeLyricsUIView: UIView {
     var isFullscreen = false
     var isTransitioning = false
     var isPageTransitioning = false
+    var showsTranslation = false
     private var wasTransitioning = false
     private var wasPageTransitioning = false
     private var longPressStart: CGPoint?
@@ -176,10 +179,16 @@ final class KaraokeLyricsUIView: UIView {
         stopDisplayLink()
     }
 
-    func update(document: LyricsDocument, player: PlayerEngine, isActive: Bool) {
+    func update(document: LyricsDocument, player: PlayerEngine, isActive: Bool, showsTranslation: Bool) {
         let documentChanged = self.document != document
+        let translationChanged = self.showsTranslation != showsTranslation
+        if translationChanged {
+            self.showsTranslation = showsTranslation
+        }
         if documentChanged {
             self.document = document
+        }
+        if documentChanged || translationChanged {
             if layoutWidth > 0 {
                 rebuild()
             } else {
@@ -287,7 +296,8 @@ final class KaraokeLyricsUIView: UIView {
                 font: font,
                 translationFont: translationFont,
                 contentsScale: contentsScale,
-                blurTextColor: blurTextColor
+                blurTextColor: blurTextColor,
+                showsTranslation: showsTranslation
             )
             node.container.frame = CGRect(x: horizontalInset, y: y, width: width, height: node.height)
             contentView.layer.addSublayer(node.container)
@@ -685,7 +695,15 @@ private final class LyricLineNode {
     private let rowsHeight: CGFloat
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    init(line: LyricLine, width: CGFloat, font: UIFont, translationFont: UIFont, contentsScale: CGFloat, blurTextColor: UIColor) {
+    init(
+        line: LyricLine,
+        width: CGFloat,
+        font: UIFont,
+        translationFont: UIFont,
+        contentsScale: CGFloat,
+        blurTextColor: UIColor,
+        showsTranslation: Bool
+    ) {
         self.line = line
         self.width = width
         self.font = font
@@ -759,7 +777,15 @@ private final class LyricLineNode {
         let rowsHeight = rows.isEmpty ? 0 : rowTop - 2
 
         let translation = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let translationText = (translation?.isEmpty ?? true) ? nil : translation
+        let translationText: String?
+        if showsTranslation,
+           let translation,
+           !translation.isEmpty,
+           !LyricsLanguage.isChinese(line.text) {
+            translationText = translation
+        } else {
+            translationText = nil
+        }
         let translationHeight: CGFloat
         if let translationText {
             let rect = (translationText as NSString).boundingRect(
