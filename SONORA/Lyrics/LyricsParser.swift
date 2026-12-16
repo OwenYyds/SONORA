@@ -384,8 +384,9 @@ enum LyricsParser {
         private var paragraph: Paragraph?
         private var spanStack: [Span] = []
         private var rubyContainer: RubyContainer?
-        private var lastAgentID: String?
-        private var lastAgentIsDuet = false
+        private var agentTypes: [String: String] = [:]
+        private var lastPersonAgentID: String?
+        private var lastPersonIsDuet = false
 
         func parser(
             _ parser: XMLParser,
@@ -395,12 +396,18 @@ enum LyricsParser {
             attributes attributeDict: [String: String] = [:]
         ) {
             let name = elementName.lowercased()
+            if name == "agent" || name.hasSuffix(":agent") {
+                let id = attributeDict["xml:id"] ?? attributeDict["id"] ?? ""
+                let type = (attributeDict["type"] ?? "").lowercased()
+                if !id.isEmpty { agentTypes[id] = type }
+                return
+            }
             if name == "p" {
                 let start = timeValue(attributeDict["begin"]) ?? timeValue(attributeDict["start"])
                 let end = timeValue(attributeDict["end"]) ?? timeValue(attributeDict["dur"]).flatMap { dur in
                     start.map { $0 + dur }
                 }
-                let agent = attributeDict["ttm:agent"] ?? attributeDict["agent"] ?? ""
+                let agent = attributeDict["ttm:agent"] ?? attributeDict["agent"] ?? "v1"
                 paragraph = Paragraph(start: start, end: end, isDuet: resolveDuet(agent: agent))
                 spanStack.removeAll()
                 rubyContainer = nil
@@ -572,16 +579,19 @@ enum LyricsParser {
         }
 
         private func resolveDuet(agent: String) -> Bool {
-            guard !agent.isEmpty else { return false }
-            if let last = lastAgentID {
-                if last == agent { return lastAgentIsDuet }
-                lastAgentID = agent
-                lastAgentIsDuet.toggle()
-                return lastAgentIsDuet
+            let agentID = agent.isEmpty ? "v1" : agent
+            let type = agentTypes[agentID] ?? "person"
+            // 合唱组行始终非对唱，也不参与“上一位演唱者”的交替判断。
+            if type == "group" { return false }
+            if let last = lastPersonAgentID {
+                if last == agentID { return lastPersonIsDuet }
+                lastPersonAgentID = agentID
+                lastPersonIsDuet.toggle()
+                return lastPersonIsDuet
             }
-            lastAgentID = agent
-            lastAgentIsDuet = false
-            return false
+            lastPersonAgentID = agentID
+            lastPersonIsDuet = (type == "other")
+            return lastPersonIsDuet
         }
 
         private func appendWord(_ word: LyricWord, toBackground: Bool) {
