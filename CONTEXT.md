@@ -25,7 +25,7 @@
   - 已支持 LRC / 增强 LRC / YRC / 基础 TTML 解析；LX 音源 `lyric` action 与酷我/酷狗/网易云兜底已恢复。
   - P1：当前行放大提亮、长音强调、间奏三点、点击歌词行跳转；按住歌词并向下滑动进入全屏，按住并向上滑动退出。LRC 行级歌词改为整行连续扫光（不再在每个字/词边界出现暗缝），基础文本与高亮按同一 token 坐标建层；普通句子唱到下一句开始，只有明显长间奏才提前收句；非当前行在后台生成真实 `CIGaussianBlur` 快照，当前行保持清晰。
   - 转场优化：播放页本身为全屏页面（背景覆盖状态栏和底部 Tab 栏，内容通过 `topSafeAreaInset` 避开状态栏）；外层 shell 以 mini player 胶囊矩形为起点/终点，在 mini player 与全屏之间缩放/裁剪展开与收起；播放页内容在 shell 内轻微缩放 + 淡入淡出，待播清单与播放页同层级整体移动；收起时 shell 底部的 mini player 快照淡入，同时通过 `hidesMiniPlayer` 隐藏真实 mini player，动画结束后隐藏 shell 并同一帧恢复真实 mini player；播放页内容与快照的淡出/淡入时间错开，避免末尾重影（参考 GlowMusic 的 snapshot handoff，不再做 mini player 抖动/回弹，也不会两层重叠）。歌词始终使用同一 CALayer 视图（不切快照），动画前先同步当前行；全屏转场期间暂停歌词 `CADisplayLink` 与背景刷新，跳过逐帧 `contentInset` / 滚动重算。
-  - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 3 个径向光斑 + 中心低频脉冲；无封面时用渐变兜底）；能量归一化使用 sqrt 保留动态范围，并降低浅色 scrim 让律动可见。
+  - P2：`MTAudioProcessingTap + vDSP` 四频段能量驱动 `ReactiveBackgroundView`（预模糊封面 + 3 个径向光斑 + 中心低频脉冲 + 双扩散节拍环 + 节拍亮度闪烁；无封面时用渐变兜底）；用相邻帧能量上升量做轻量 onset 检测，180~200ms 不应期避免重音连续重置，能量归一化使用 sqrt 保留动态范围，并降低浅色 scrim 让律动可见。
   - 稳定性/性能：`LyricsController` 增加已解析歌词 LRU；歌词/背景 DisplayLink 使用弱代理；`PlaybackCoordinator` 用 generation token 丢弃过期异步兜底；播放器旧 item 回调做当前 item 校验；下载/歌单批量删除只落盘一次；媒体库快照缓存键覆盖歌曲顺序与下载元数据。
   - 仍待打磨：音频输出延迟补偿、歌词翻译开关。
   - 旧 Metal 实现仍可从 git 取回参考：`git checkout 8138b19 -- SONORA/Stage/Metal SONORA/Player/LyricsController.swift`
