@@ -69,10 +69,10 @@ struct SearchView: View {
     }
 
     /// 切换音源后保留当前关键词和结果，直接用新音源重新搜索。
-    private func rerunSearchIfNeeded() {
+    private func rerunSearchIfNeeded(source: SearchSource? = nil) {
         let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        Task { await search(reset: true, preserveResults: true) }
+        Task { await search(reset: true, preserveResults: true, sourceOverride: source) }
     }
 
     /// 音质评分：取歌曲可用音质里最高的一档
@@ -245,7 +245,8 @@ struct SearchView: View {
                 ForEach(SearchSource.allCases) { item in
                     Button {
                         searchSourceRaw = item.rawValue
-                        rerunSearchIfNeeded()
+                        // 显式把目标音源传下去，避免 Menu 闭包捕获旧 @AppStorage 值时搜错源。
+                        rerunSearchIfNeeded(source: item)
                     } label: {
                         if item.rawValue == searchSourceRaw {
                             Label(item.title, systemImage: "checkmark")
@@ -538,7 +539,7 @@ struct SearchView: View {
         isSearching = false
     }
 
-    private func search(reset: Bool, preserveResults: Bool = false) async {
+    private func search(reset: Bool, preserveResults: Bool = false, sourceOverride: SearchSource? = nil) async {
         let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let token = UUID()
@@ -552,7 +553,7 @@ struct SearchView: View {
             }
         }
         searchToken = token
-        let source = currentSource
+        let source = sourceOverride ?? currentSource
         DebugLog.write("[SEARCH] \(scope.rawValue) \(source.rawValue) \(text) page=\(page)")
         isSearching = true
         errorMessage = nil

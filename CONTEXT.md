@@ -250,6 +250,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 - 单源：`search(platform:keyword:page:limit:)` → `searchKW/searchKG/searchTX/searchWY/searchMG`
 - 聚合：`searchAll(keyword:page:limit:displayLimit:)`（并发多平台 + 归一化去重 + 相关度/平台优先级排序）
 - **QQ 音乐歌曲搜索**：POST `https://u.y.qq.com/cgi-bin/musicu.fcg`，`comm {ct:19, cv:1859, uin:"0"}`，`req {module: music.search.SearchCgiService, method: DoSearchForQQMusicDesktop, param {num_per_page, page_num, query, search_type:0, grp:1}}`，解析 `req.data.body.song.list`；空结果等 0.8s 重试一次（接口偶发限流）。旧 `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp` 已返回 500，勿用。
+- **QQ 歌单搜索**：`c.y.qq.com/soso/fcgi-bin/client_music_search_songlist` 响应可能混入非法 UTF-8 字节，`SearchService.decodeJSON` 会在首次解析失败时做 UTF-8 容错解码再解析，避免切换源后歌单结果为空。
 - **网易云歌曲搜索**：`https://music.163.com/api/search/get/web`（需 Referer）
 - **酷我搜索**：`http://search.kuwo.cn/r.s`（`ft=music`，解析 `abslist`，`MUSICRID` 去 `MUSIC_` 得 songmid，`N_MINFO` 解析音质）
 - **酷狗搜索**：`http://songsearch.kugou.com/song_search_v2`（`Audioid` 为 songmid，`FileHash/HQFileHash/SQFileHash` 解析音质）

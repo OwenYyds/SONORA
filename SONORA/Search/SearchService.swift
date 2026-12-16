@@ -1,6 +1,17 @@
 import Foundation
 import UIKit
 
+/// 部分第三方接口（如 QQ 歌单搜索）会混入非法 UTF-8 字节，直接 JSONSerialization 会整体失败。
+/// 首次解析失败时用 UTF-8 容错解码替换非法字节，再解析一次。
+private func decodeJSON(_ data: Data) throws -> Any {
+    do {
+        return try JSONSerialization.jsonObject(with: data)
+    } catch {
+        let sanitized = String(decoding: data, as: UTF8.self)
+        return try JSONSerialization.jsonObject(with: Data(sanitized.utf8))
+    }
+}
+
 struct SearchService {
     static let shared = SearchService()
 
@@ -57,7 +68,7 @@ struct SearchService {
         ]
         guard let url = components?.url else { throw AppError.message("酷我搜索地址无效") }
         let data = try await request(url)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = try decodeJSON(data) as? [String: Any] else {
             throw AppError.message("酷我搜索返回格式不正确")
         }
         let list = root["abslist"] as? [[String: Any]] ?? []
@@ -148,7 +159,7 @@ struct SearchService {
         ]
         guard let url = components?.url else { throw AppError.message("酷狗搜索地址无效") }
         let data = try await request(url)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let payload = root["data"] as? [String: Any],
               let list = payload["lists"] as? [[String: Any]] else {
             throw AppError.message("酷狗搜索返回格式不正确")
@@ -278,7 +289,7 @@ struct SearchService {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                 throw AppError.message("QQ 音乐搜索请求失败（HTTP \(code)）")
             }
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let reqObj = root["req"] as? [String: Any],
                   let dataObj = reqObj["data"] as? [String: Any],
                   let body = dataObj["body"] as? [String: Any],
@@ -345,7 +356,7 @@ struct SearchService {
             "Referer": "https://music.163.com/",
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
         ])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let result = root["result"] as? [String: Any],
               let list = result["songs"] as? [[String: Any]] else {
             throw AppError.message("网易云搜索返回格式不正确")
@@ -394,7 +405,7 @@ struct SearchService {
             "channel": "014000D",
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
         ])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let result = root["songResultData"] as? [String: Any],
               let list = result["result"] as? [[String: Any]] else {
             throw AppError.message("咪咕搜索返回格式不正确")
@@ -680,7 +691,7 @@ final class ChartService {
         ]
         guard let url = components?.url else { throw AppError.message("榜单地址无效") }
         let data = try await request(url)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let list = root["musiclist"] as? [[String: Any]] else {
             throw AppError.message("排行榜返回格式不正确")
         }
@@ -712,7 +723,7 @@ final class ChartService {
         ]
         guard let url = components?.url else { throw AppError.message("榜单地址无效") }
         let data = try await request(url)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let payload = root["data"] as? [String: Any],
               let list = payload["info"] as? [[String: Any]] else {
             throw AppError.message("排行榜返回格式不正确")
@@ -748,7 +759,7 @@ final class ChartService {
         ]
         guard let url = components?.url else { throw AppError.message("榜单地址无效") }
         let data = try await request(url, headers: ["Referer": "https://y.qq.com/"])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let list = root["songlist"] as? [[String: Any]] else {
             throw AppError.message("排行榜返回格式不正确")
         }
@@ -781,7 +792,7 @@ final class ChartService {
         components?.queryItems = [URLQueryItem(name: "id", value: playlistID)]
         guard let url = components?.url else { throw AppError.message("榜单地址无效") }
         let data = try await request(url, headers: ["Referer": "https://music.163.com/"])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let result = root["result"] as? [String: Any],
               let list = result["tracks"] as? [[String: Any]] else {
             throw AppError.message("排行榜返回格式不正确")
@@ -837,7 +848,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("酷我歌单搜索地址无效") }
             let data = try await request(url)
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let list = root["abslist"] as? [[String: Any]] else { throw AppError.message("酷我歌单搜索返回格式不正确") }
             return list.compactMap { item in
                 let rawID = stringValue(item["DC_TARGETID"])
@@ -859,7 +870,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("酷狗歌单搜索地址无效") }
             let data = try await request(url)
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let payload = root["data"] as? [String: Any],
                   let list = payload["info"] as? [[String: Any]] else { throw AppError.message("酷狗歌单搜索返回格式不正确") }
             return list.compactMap { item in
@@ -883,7 +894,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("网易云歌单搜索地址无效") }
             let data = try await request(url, headers: ["Referer": "https://music.163.com/"])
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let result = root["result"] as? [String: Any],
                   let list = result["playlists"] as? [[String: Any]] else { throw AppError.message("网易云歌单搜索返回格式不正确") }
             return list.compactMap { item in
@@ -911,7 +922,7 @@ extension SearchService {
                 "Referer": "http://y.qq.com/portal/search.html",
                 "User-Agent": "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)",
             ])
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let payload = root["data"] as? [String: Any],
                   let list = payload["list"] as? [[String: Any]] else { throw AppError.message("QQ歌单搜索返回格式不正确") }
             return list.compactMap { item in
@@ -946,7 +957,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("酷我歌手搜索地址无效") }
             let data = try await request(url)
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let list = root["abslist"] as? [[String: Any]] else { throw AppError.message("酷我歌手搜索返回格式不正确") }
             let base = stringValue(root["BASEPICPATH"])
             return list.compactMap { item in
@@ -968,7 +979,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("酷狗歌手搜索地址无效") }
             let data = try await request(url)
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let list = root["data"] as? [[String: Any]] else { throw AppError.message("酷狗歌手搜索返回格式不正确") }
             return list.compactMap { item in
                 let rawID = stringValue(item["singerid"])
@@ -986,7 +997,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("网易云歌手搜索地址无效") }
             let data = try await request(url, headers: ["Referer": "https://music.163.com/"])
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let result = root["result"] as? [String: Any],
                   let list = result["artists"] as? [[String: Any]] else { throw AppError.message("网易云歌手搜索返回格式不正确") }
             return list.compactMap { item in
@@ -1051,7 +1062,7 @@ extension SearchService {
             "Referer": "https://music.163.com/",
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
         ])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let list = root["songs"] as? [[String: Any]] else {
             throw AppError.message("网易云歌手歌曲返回格式不正确")
         }
@@ -1104,7 +1115,7 @@ extension SearchService {
             "Cookie": "kw_token=SONORA",
             "csrf": "SONORA",
         ])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let payload = root["data"] as? [String: Any],
               let list = payload["list"] as? [[String: Any]] else {
             throw AppError.message("酷我歌手歌曲返回格式不正确")
@@ -1155,7 +1166,7 @@ extension SearchService {
         ]
         guard let url = components?.url else { throw AppError.message("酷狗歌手歌曲地址无效") }
         let data = try await request(url, headers: ["User-Agent": "Mozilla/5.0"])
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try decodeJSON(data) as? [String: Any],
               let payload = root["data"] as? [String: Any],
               let list = payload["info"] as? [[String: Any]] else {
             throw AppError.message("酷狗歌手歌曲返回格式不正确")
@@ -1221,7 +1232,7 @@ extension SearchService {
         ]
         guard let url = components?.url,
               let data = try? await request(url, headers: ["User-Agent": "Mozilla/5.0"]),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let root = try? decodeJSON(data) as? [String: Any],
               let payload = root["data"] as? [String: Any] else { return nil }
         var imageText = stringValue(payload["imgurl"]).replacingOccurrences(of: "{size}", with: "240")
         guard !imageText.isEmpty else { return nil }
@@ -1261,7 +1272,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("歌单地址无效") }
             let data = try await request(url)
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let list = root["musiclist"] as? [[String: Any]] else { throw AppError.message("歌单返回格式不正确") }
             return list.compactMap { item in
                 let songmid = stringValue(item["id"])
@@ -1288,7 +1299,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("歌单地址无效") }
             let data = try await request(url)
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let payload = root["data"] as? [String: Any],
                   let list = payload["info"] as? [[String: Any]] else { throw AppError.message("歌单返回格式不正确") }
             return list.compactMap { item in
@@ -1317,7 +1328,7 @@ extension SearchService {
             components?.queryItems = [URLQueryItem(name: "id", value: playlist.rawID)]
             guard let url = components?.url else { throw AppError.message("歌单地址无效") }
             let data = try await request(url, headers: ["Referer": "https://music.163.com/"])
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let result = root["result"] as? [String: Any],
                   let list = result["tracks"] as? [[String: Any]] else { throw AppError.message("歌单返回格式不正确") }
             return Self.pageSlice(list, page: page, limit: limit).compactMap { item in
@@ -1350,7 +1361,7 @@ extension SearchService {
             ]
             guard let url = components?.url else { throw AppError.message("歌单地址无效") }
             let data = try await request(url, headers: ["Referer": "https://y.qq.com/"])
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let root = try decodeJSON(data) as? [String: Any],
                   let cdlist = root["cdlist"] as? [[String: Any]],
                   let list = cdlist.first?["songlist"] as? [[String: Any]] else { throw AppError.message("歌单返回格式不正确") }
             return Self.pageSlice(list, page: page, limit: limit).compactMap { item in
