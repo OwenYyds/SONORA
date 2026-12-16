@@ -637,6 +637,7 @@ struct SettingsView: View {
                 }
             }
 
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -644,6 +645,7 @@ struct SettingsView: View {
                     Button("关闭") { dismiss() }
                 }
             }
+            .background(KeyboardDismissSheetBridge())
             .task {
                 refreshCacheSize()
                 #if DEBUG
