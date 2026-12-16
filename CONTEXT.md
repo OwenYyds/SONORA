@@ -245,7 +245,7 @@ xcrun simctl launch $UDID com.owen.SONORA -lx.searchSource wy   # wy|tx|kw|kg|mg
 
 ### 关键 UserDefaults 键
 
-`lx.searchSource`、`lx.preferredQuality`、`lx.downloadQuality`、`lx.isShuffle`、`lx.repeatMode`、`lx.lastPlayedTrack`（SavedTrack JSON）、`lx.savedQueue`（[SavedTrack] JSON）、`lx.savedQueueIndex`、`lx.syncServerURL`、`lx.syncPassword`、`lx.playlists`、`lx.downloadRecords`、`lx.downloadHistory`
+`lx.searchSource`、`lx.preferredQuality`、`lx.downloadQuality`、`lx.isShuffle`、`lx.repeatMode`、`lx.lastPlayedTrack`（SavedTrack JSON）、`lx.savedQueue`（[SavedTrack] JSON）、`lx.savedQueueIndex`、`lx.sync.serverURL`（密码在 Keychain `lx.sync.password`，无签名环境回退 UserDefaults）、`lx.playlists`、`lx.downloadRecords`、`lx.downloadHistory`
 
 ---
 

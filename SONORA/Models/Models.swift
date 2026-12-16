@@ -1573,6 +1573,63 @@ private final class LXSyncClient {
 
 }
 
+/// 轻量 Keychain 封装：同步密码优先放 Keychain；无签名模拟器等 Keychain 不可用环境回退到 UserDefaults。
+enum KeychainStore {
+    private static let service = "com.owen.SONORA.sync"
+
+    private static func fallbackKey(_ key: String) -> String {
+        "lx.keychain.fallback.\(key)"
+    }
+
+    static func string(forKey key: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, let data = item as? Data,
+           let value = String(data: data, encoding: .utf8) {
+            return value
+        }
+        return UserDefaults.standard.string(forKey: fallbackKey(key))
+    }
+
+    @discardableResult
+    static func set(_ value: String, forKey key: String) -> Bool {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+        ]
+        if value.isEmpty {
+            SecItemDelete(base as CFDictionary)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(key))
+            return true
+        }
+        let data = Data(value.utf8)
+        let attributes: [String: Any] = [kSecValueData as String: data]
+        let updateStatus = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
+        var stored = updateStatus == errSecSuccess
+        if updateStatus == errSecItemNotFound {
+            var add = base
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            stored = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        }
+        if stored {
+            UserDefaults.standard.removeObject(forKey: fallbackKey(key))
+            return true
+        }
+        // 无签名模拟器可能返回 errSecMissingEntitlement；保证“记住密码”功能仍可用。
+        UserDefaults.standard.set(value, forKey: fallbackKey(key))
+        return false
+    }
+}
+
 enum SyncConflictChoice {
     case useLocal
     case useRemote
@@ -1590,7 +1647,12 @@ final class LXSyncManager: ObservableObject {
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: "lx.sync.serverURL") }
     }
-    @Published var password = ""
+    @Published var password = "" {
+        didSet {
+            guard password != oldValue else { return }
+            KeychainStore.set(password, forKey: "lx.sync.password")
+        }
+    }
     @Published var status = ""
     @Published var errorMessage: String?
     @Published private(set) var isSyncing = false
@@ -1600,6 +1662,7 @@ final class LXSyncManager: ObservableObject {
 
     init() {
         serverURL = UserDefaults.standard.string(forKey: "lx.sync.serverURL") ?? ""
+        password = KeychainStore.string(forKey: "lx.sync.password") ?? ""
     }
 
     func pull(store: PlaylistStore) async {
