@@ -1362,7 +1362,7 @@ struct PlaylistNameEditorOverlay: View {
                     if !name.isEmpty {
                         Button {
                             name = ""
-                            isFocused = true
+                            isFocused = false
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 17))

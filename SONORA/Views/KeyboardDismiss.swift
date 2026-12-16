@@ -10,7 +10,7 @@ extension View {
     }
 }
 
-/// 全局：点击 / 滑动输入框与输入法以外的位置时收起键盘
+/// 全局：点击输入框与输入法以外的任何位置（包括按钮、列表行、空白区域）时收起键盘
 @MainActor
 final class KeyboardDismissManager: NSObject, UIGestureRecognizerDelegate {
     static let shared = KeyboardDismissManager()
@@ -46,12 +46,11 @@ final class KeyboardDismissManager: NSObject, UIGestureRecognizerDelegate {
         )
     }
 
-    // 输入框 / 按钮 / 键盘本身不触发
+    // 只排除真正的输入控件与输入法窗口；按钮、列表行、菜单入口等都要触发收起。
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         var view = touch.view
         while let current = view {
             if current is UITextField || current is UITextView || current is UISearchBar { return false }
-            if current is UIControl { return false }
             view = current.superview
         }
         // 输入法窗口（系统键盘）不属于本 window，天然不会触发；再兜底判断一次
