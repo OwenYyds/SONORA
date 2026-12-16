@@ -217,12 +217,6 @@ struct LibraryView: View {
                     .id("top")
 
                     NavigationLink {
-                        PlaylistsView()
-                    } label: {
-                        rowLabel("music.note.list", AM.accent, "播放列表")
-                    }
-
-                    NavigationLink {
                         LibraryArtistsView(snapshot: snapshot)
                     } label: {
                         rowLabel("music.mic", Color(red: 0.95, green: 0.45, blue: 0.25), "歌手")
@@ -244,6 +238,12 @@ struct LibraryView: View {
                         DownloadsView()
                     } label: {
                         rowLabel("arrow.down.to.line", Color(red: 0.25, green: 0.65, blue: 0.45), "已下载")
+                    }
+
+                    NavigationLink {
+                        PlaylistsView()
+                    } label: {
+                        rowLabel("music.note.list", AM.accent, "播放列表")
                     }
 
                     NavigationLink {
