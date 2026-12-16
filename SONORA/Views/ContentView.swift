@@ -2100,7 +2100,7 @@ struct ChartSongsView: View {
     }
 
     private var allDownloaded: Bool {
-        !tracks.isEmpty && tracks.allSatisfy { isDownloaded($0) }
+        !tracks.isEmpty && tracks.allSatisfy { downloads.isDownloaded($0) }
     }
 
     var body: some View {
@@ -2194,7 +2194,7 @@ struct ChartSongsView: View {
 
                 glassCircleButton(systemImage: allDownloaded ? "arrow.down.circle.fill" : "arrow.down", size: 52) {
                     if !allDownloaded {
-                        let missing = tracks.filter { !isDownloaded($0) }.count
+                        let missing = tracks.filter { !downloads.isDownloaded($0) }.count
                         TipCenter.shared.confirm(
                             "将下载该榜单中尚未下载的 \(missing) 首歌曲",
                             confirmTitle: "下载全部",
@@ -2295,7 +2295,7 @@ struct ChartSongsView: View {
                 NowPlayingBars(isPlaying: player.isPlaying)
             }
 
-            if isDownloaded(track) {
+            if downloads.isDownloaded(track) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 15))
                     .foregroundStyle(AM.accent)
@@ -2312,9 +2312,9 @@ struct ChartSongsView: View {
                 Button {
                     Task { await download(track) }
                 } label: {
-                    Label(isDownloaded(track) ? "已下载" : "下载", systemImage: isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
+                    Label(downloads.isDownloaded(track) ? "已下载" : "下载", systemImage: downloads.isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
                 }
-                .disabled(isDownloaded(track))
+                .disabled(downloads.isDownloaded(track))
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
@@ -2364,7 +2364,7 @@ struct ChartSongsView: View {
 
     private func downloadAll() {
         guard !allDownloaded else { return }
-        let missing = tracks.filter { !isDownloaded($0) }
+        let missing = tracks.filter { !downloads.isDownloaded($0) }
         Task {
             for track in missing {
                 await download(track)
@@ -2381,12 +2381,6 @@ struct ChartSongsView: View {
             DebugLog.write("[CHART] \(board.platform.rawValue) \(board.name) count=\(tracks.count)")
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-
-    private func isDownloaded(_ track: MusicTrack) -> Bool {
-        downloads.records.contains {
-            $0.id == track.id || ($0.platform == track.platform && $0.songmid == track.songmid)
         }
     }
 

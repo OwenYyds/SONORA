@@ -829,9 +829,9 @@ struct SearchPlaylistView: View {
                 Button {
                     Task { await download(track) }
                 } label: {
-                    Label(isDownloaded(track) ? "已下载" : "下载", systemImage: isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
+                    Label(downloads.isDownloaded(track) ? "已下载" : "下载", systemImage: downloads.isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
                 }
-                .disabled(downloadingID != nil || isDownloaded(track))
+                .disabled(downloadingID != nil || downloads.isDownloaded(track))
                 Button {
                     trackForPlaylist = track
                 } label: {
@@ -931,12 +931,6 @@ struct SearchPlaylistView: View {
 
     private func shuffleAll() {
         Task { await coordinator.shuffleAll(tracks) }
-    }
-
-    private func isDownloaded(_ track: MusicTrack) -> Bool {
-        downloads.records.contains {
-            $0.id == track.id || ($0.platform == track.platform && $0.songmid == track.songmid)
-        }
     }
 
     private func download(_ track: MusicTrack) async {

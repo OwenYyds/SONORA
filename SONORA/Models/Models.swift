@@ -387,17 +387,26 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    private func matches(_ record: DownloadRecord, _ track: MusicTrack) -> Bool {
+        record.id == track.id || (record.platform == track.platform && record.songmid == track.songmid)
+    }
+
+    private func matches(_ lhs: MusicTrack, _ rhs: MusicTrack) -> Bool {
+        lhs.id == rhs.id || (lhs.platform == rhs.platform && lhs.songmid == rhs.songmid)
+    }
+
     func isDownloaded(_ track: MusicTrack) -> Bool {
-        records.contains { $0.id == track.id }
+        records.contains { matches($0, track) }
     }
 
     func isDownloading(_ track: MusicTrack) -> Bool {
-        currentTrack?.id == track.id || pending.contains { $0.id == track.id }
+        (currentTrack.map { matches($0, track) } ?? false)
+            || pending.contains { matches($0, track) }
     }
 
     /// 队列里的进度（0 表示还没开始）
     func progress(for track: MusicTrack) -> Double {
-        currentTrack?.id == track.id ? currentProgress : 0
+        (currentTrack.map { matches($0, track) } ?? false) ? currentProgress : 0
     }
 
     func fileURL(_ record: DownloadRecord) -> URL {
@@ -406,9 +415,7 @@ final class DownloadManager: ObservableObject {
 
     /// 已下载歌曲的分享文件：复制到临时目录并改成「歌曲 - 歌手」的文件名
     func shareURL(for track: MusicTrack) -> URL? {
-        guard let record = records.first(where: {
-            $0.id == track.id || ($0.platform == track.platform && $0.songmid == track.songmid)
-        }) else { return nil }
+        guard let record = records.first(where: { matches($0, track) }) else { return nil }
         let source = fileURL(record)
         guard fileManager.fileExists(atPath: source.path) else { return nil }
 
@@ -494,7 +501,8 @@ final class DownloadManager: ObservableObject {
             errorMessage = "《\(track.name)》已经下载过了"
             return
         }
-        guard currentTrack?.id != track.id, !pending.contains(where: { $0.id == track.id }) else { return }
+        guard !(currentTrack.map { matches($0, track) } ?? false),
+              !pending.contains(where: { matches($0, track) }) else { return }
 
         DebugLog.write("[DL] enqueue \(track.name) pending=\(pending.count + 1)")
         pending.append(track)
@@ -532,10 +540,10 @@ final class DownloadManager: ObservableObject {
 
     /// 取消一首正在下载或排队中的歌曲。
     func cancel(_ track: MusicTrack) {
-        if currentTrack?.id == track.id {
+        if let currentTrack, matches(currentTrack, track) {
             cancelCurrentDownload()
         } else {
-            pending.removeAll { $0.id == track.id }
+            pending.removeAll { matches($0, track) }
         }
     }
 
@@ -659,7 +667,7 @@ final class DownloadManager: ObservableObject {
             }
         }
 
-        if let old = records.first(where: { $0.id == track.id }) {
+        for old in records where matches(old, track) {
             try? fileManager.removeItem(at: fileURL(old))
             if let oldCover = old.coverFileName {
                 try? fileManager.removeItem(at: directory.appendingPathComponent(oldCover))
@@ -680,7 +688,7 @@ final class DownloadManager: ObservableObject {
             fileSize: size,
             downloadedAt: Date()
         )
-        records.removeAll { $0.id == track.id }
+        records.removeAll { matches($0, track) }
         records.insert(record, at: 0)
         save()
     }
