@@ -3,6 +3,15 @@ import Foundation
 /// 歌词解析器：统一输出行级 / 逐字时间轴。
 /// 支持标准 LRC、增强 LRC（`[mm:ss.xxx]<mm:ss.xxx>词`）、YRC 和基础 TTML。
 enum LyricsParser {
+    private struct RawBackground {
+        var start: Double
+        var end: Double
+        var text: String
+        var words: [LyricWord]
+        var translation: String? = nil
+        var romanization: String? = nil
+    }
+
     private struct RawLine {
         var start: Double
         var end: Double?
@@ -10,6 +19,8 @@ enum LyricsParser {
         var words: [LyricWord]
         var translation: String?
         var romanization: String? = nil
+        var background: RawBackground? = nil
+        var isDuet: Bool = false
     }
 
     private struct TimedText {
@@ -123,7 +134,8 @@ enum LyricsParser {
                         text: word.text,
                         start: min(max(word.start, raw.start), max(raw.start, lineEnd)),
                         end: min(max(end, word.start + 0.02), max(raw.start, lineEnd)),
-                        isEstimated: word.isEstimated
+                        isEstimated: word.isEstimated,
+                        ruby: word.ruby
                     )
                 }
             }
@@ -132,6 +144,21 @@ enum LyricsParser {
             let text = raw.text.isEmpty ? words.map(\.text).joined() : raw.text
             let translationText = raw.translation ?? nearestTimedText(for: raw.start, in: translations)
             let romanizationText = raw.romanization ?? nearestTimedText(for: raw.start, in: romanizations)
+            var background: LyricBackground?
+            if let rawBackground = raw.background {
+                let backgroundWords = sanitizeWords(rawBackground.words, lineStart: rawBackground.start, lineEnd: rawBackground.end)
+                let backgroundText = rawBackground.text.isEmpty
+                    ? backgroundWords.map(\.text).joined()
+                    : rawBackground.text
+                if !backgroundText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    background = LyricBackground(
+                        text: backgroundText,
+                        words: backgroundWords,
+                        translation: rawBackground.translation,
+                        romanization: rawBackground.romanization
+                    )
+                }
+            }
             lines.append(
                 LyricLine(
                     id: index,
@@ -140,7 +167,9 @@ enum LyricsParser {
                     text: text,
                     words: words,
                     translation: translationText,
-                    romanization: romanizationText
+                    romanization: romanizationText,
+                    background: background,
+                    isDuet: raw.isDuet
                 )
             )
         }
@@ -325,21 +354,38 @@ enum LyricsParser {
             let start: Double?
             let end: Double?
             let role: String
+            let language: String?
+            let isBackground: Bool
+            let rubyKind: String?
             var text: String = ""
+        }
+
+        struct RubyContainer {
+            let isBackground: Bool
+            var base: String = ""
+            var tags: [LyricRuby] = []
         }
 
         struct Paragraph {
             let start: Double?
             let end: Double?
+            let isDuet: Bool
             var directText: String = ""
             var words: [LyricWord] = []
-            var translation: String = ""
-            var romanization: String = ""
+            var translations: [(language: String, text: String)] = []
+            var romanizations: [(language: String, text: String)] = []
+            var backgroundText: String = ""
+            var backgroundWords: [LyricWord] = []
+            var backgroundTranslations: [(language: String, text: String)] = []
+            var backgroundRomanizations: [(language: String, text: String)] = []
         }
 
         var lines: [RawLine] = []
         private var paragraph: Paragraph?
         private var spanStack: [Span] = []
+        private var rubyContainer: RubyContainer?
+        private var lastAgentID: String?
+        private var lastAgentIsDuet = false
 
         func parser(
             _ parser: XMLParser,
@@ -354,13 +400,50 @@ enum LyricsParser {
                 let end = timeValue(attributeDict["end"]) ?? timeValue(attributeDict["dur"]).flatMap { dur in
                     start.map { $0 + dur }
                 }
-                paragraph = Paragraph(start: start, end: end)
+                let agent = attributeDict["ttm:agent"] ?? attributeDict["agent"] ?? ""
+                paragraph = Paragraph(start: start, end: end, isDuet: resolveDuet(agent: agent))
                 spanStack.removeAll()
+                rubyContainer = nil
             } else if name == "span", paragraph != nil {
                 let start = timeValue(attributeDict["begin"])
                 let end = timeValue(attributeDict["end"])
                 let role = attributeDict["ttm:role"] ?? attributeDict["role"] ?? ""
-                spanStack.append(Span(start: start, end: end, role: role))
+                let rubyAttr = attributeDict["tts:ruby"] ?? attributeDict["ruby"]
+                let language = attributeDict["xml:lang"] ?? attributeDict["lang"]
+
+                if rubyAttr == "container" {
+                    rubyContainer = RubyContainer(isBackground: spanStack.contains(where: { $0.isBackground }))
+                    spanStack.append(Span(
+                        start: start,
+                        end: end,
+                        role: "ruby-container",
+                        language: language,
+                        isBackground: false,
+                        rubyKind: rubyAttr
+                    ))
+                    return
+                }
+                if rubyContainer != nil {
+                    spanStack.append(Span(
+                        start: start,
+                        end: end,
+                        role: "ruby",
+                        language: language,
+                        isBackground: false,
+                        rubyKind: rubyAttr
+                    ))
+                    return
+                }
+                let lowerRole = role.lowercased()
+                let isBackground = lowerRole.contains("x-bg") || lowerRole == "bg"
+                spanStack.append(Span(
+                    start: start,
+                    end: end,
+                    role: role,
+                    language: language,
+                    isBackground: isBackground,
+                    rubyKind: nil
+                ))
             } else if name == "br", paragraph != nil {
                 if spanStack.isEmpty {
                     paragraph?.directText += " "
@@ -388,44 +471,146 @@ enum LyricsParser {
             let name = elementName.lowercased()
             if name == "span", !spanStack.isEmpty, paragraph != nil {
                 let span = spanStack.removeLast()
-                let content = span.text
-                if content.isEmpty { return }
-                let role = span.role.lowercased()
-                if role.contains("translation") || role.contains("x-translation") {
-                    paragraph?.translation += content
-                } else if role.contains("roman") || role.contains("x-roman") {
-                    paragraph?.romanization += content
+                if rubyContainer != nil {
+                    if span.role == "ruby-container" {
+                        let container = rubyContainer
+                        rubyContainer = nil
+                        let base = (container?.base ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let tags = container?.tags ?? []
+                        guard !base.isEmpty else { return }
+                        let start = tags.map(\.start).min() ?? paragraph?.start ?? 0
+                        let end = tags.map(\.end).max() ?? paragraph?.end ?? start
+                        let word = LyricWord(text: base, start: start, end: end, ruby: tags)
+                        appendWord(word, toBackground: container?.isBackground ?? false)
+                    } else if span.rubyKind == "base" {
+                        rubyContainer?.base += span.text
+                    } else if span.rubyKind == "text" {
+                        let text = span.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !text.isEmpty, let start = span.start, let end = span.end {
+                            rubyContainer?.tags.append(LyricRuby(text: text, start: start, end: end))
+                        }
+                    }
+                    return
+                }
+
+                let content = span.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !content.isEmpty else { return }
+                let lowerRole = span.role.lowercased()
+                let inBackground = spanStack.contains(where: { $0.isBackground })
+                if lowerRole.contains("translation") || lowerRole.contains("x-translation") {
+                    if inBackground {
+                        paragraph?.backgroundTranslations.append((span.language ?? "", content))
+                    } else {
+                        paragraph?.translations.append((span.language ?? "", content))
+                    }
+                } else if lowerRole.contains("roman") || lowerRole.contains("x-roman") {
+                    if inBackground {
+                        paragraph?.backgroundRomanizations.append((span.language ?? "", content))
+                    } else {
+                        paragraph?.romanizations.append((span.language ?? "", content))
+                    }
+                } else if span.isBackground {
+                    paragraph?.backgroundText += span.text
                 } else {
                     let start = span.start ?? paragraph?.start ?? 0
                     let end = span.end ?? start
-                    paragraph?.words.append(LyricWord(text: content, start: start, end: end))
+                    let word = LyricWord(text: content, start: start, end: end)
+                    appendWord(word, toBackground: inBackground)
                 }
-            } else if name == "p", let p = paragraph {
+                return
+            }
+
+            if name == "p", let p = paragraph {
                 let content = p.words.isEmpty
                     ? p.directText.trimmingCharacters(in: .whitespacesAndNewlines)
                     : p.words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !content.isEmpty else {
                     paragraph = nil
                     spanStack.removeAll()
+                    rubyContainer = nil
                     return
                 }
                 let start = p.start ?? p.words.first?.start ?? 0
                 let end = p.end ?? p.words.last?.end
-                let translation = p.translation.trimmingCharacters(in: .whitespacesAndNewlines)
-                let romanization = p.romanization.trimmingCharacters(in: .whitespacesAndNewlines)
+                let translation = bestTranslation(p.translations)
+                let romanization = bestRomanization(p.romanizations)
+
+                var background: RawBackground?
+                let backgroundContent: String
+                if !p.backgroundWords.isEmpty {
+                    backgroundContent = p.backgroundWords.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    backgroundContent = p.backgroundText.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if !backgroundContent.isEmpty {
+                    background = RawBackground(
+                        start: p.start ?? p.backgroundWords.first?.start ?? start,
+                        end: p.end ?? p.backgroundWords.last?.end ?? (end ?? start),
+                        text: backgroundContent,
+                        words: p.backgroundWords,
+                        translation: bestTranslation(p.backgroundTranslations),
+                        romanization: bestRomanization(p.backgroundRomanizations)
+                    )
+                }
+
                 lines.append(
                     RawLine(
                         start: start,
                         end: end,
                         text: content,
                         words: p.words,
-                        translation: translation.isEmpty ? nil : translation,
-                        romanization: romanization.isEmpty ? nil : romanization
+                        translation: translation,
+                        romanization: romanization,
+                        background: background,
+                        isDuet: p.isDuet
                     )
                 )
                 paragraph = nil
                 spanStack.removeAll()
+                rubyContainer = nil
             }
+        }
+
+        private func resolveDuet(agent: String) -> Bool {
+            guard !agent.isEmpty else { return false }
+            if let last = lastAgentID {
+                if last == agent { return lastAgentIsDuet }
+                lastAgentID = agent
+                lastAgentIsDuet.toggle()
+                return lastAgentIsDuet
+            }
+            lastAgentID = agent
+            lastAgentIsDuet = false
+            return false
+        }
+
+        private func appendWord(_ word: LyricWord, toBackground: Bool) {
+            if toBackground {
+                paragraph?.backgroundWords.append(word)
+            } else {
+                paragraph?.words.append(word)
+            }
+        }
+
+        private func bestTranslation(_ candidates: [(language: String, text: String)]) -> String? {
+            let nonEmpty = candidates.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            guard !nonEmpty.isEmpty else { return nil }
+            let zh = nonEmpty.filter { $0.language.lowercased().hasPrefix("zh") }
+            let preferred = zh.first(where: { candidate in
+                let lang = candidate.language.lowercased()
+                return lang.contains("hans") || lang.contains("cn") || lang == "zh"
+            }) ?? zh.first ?? nonEmpty[0]
+            return preferred.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        private func bestRomanization(_ candidates: [(language: String, text: String)]) -> String? {
+            let nonEmpty = candidates.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            guard !nonEmpty.isEmpty else { return nil }
+            let preferred = nonEmpty.first(where: { candidate in
+                let lang = candidate.language.lowercased()
+                return lang.hasPrefix("ja") || lang.hasPrefix("ko") || lang.hasPrefix("zh")
+            }) ?? nonEmpty[0]
+            return preferred.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
@@ -483,7 +668,7 @@ enum LyricsParser {
             let start = min(max(rawStart, cursor), safeEnd)
             let rawEnd = word.end.isFinite ? word.end : start + 0.02
             let end = min(max(rawEnd, start + 0.02), safeEnd)
-            result.append(LyricWord(text: word.text, start: start, end: end, isEstimated: word.isEstimated))
+            result.append(LyricWord(text: word.text, start: start, end: end, isEstimated: word.isEstimated, ruby: word.ruby))
             cursor = start
         }
         return result

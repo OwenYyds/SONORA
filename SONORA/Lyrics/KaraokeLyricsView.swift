@@ -885,7 +885,7 @@ private final class LyricLineNode {
             }
             if !buffer.isEmpty {
                 let start = word.start + duration * Double(chunkStartIndex) / Double(total)
-                result.append(LyricWord(text: buffer, start: start, end: word.end, isEstimated: word.isEstimated))
+                result.append(LyricWord(text: buffer, start: start, end: word.end, isEstimated: word.isEstimated, ruby: word.ruby))
             }
         }
         return result
