@@ -148,10 +148,11 @@ README.md                        # 项目说明（功能、架构、截图、自
 
 ### 搜索页 `SearchView`
 
-- 顶部工具栏：音源下拉 `SearchSource`（wy → tx → kw → kg → mg → aggregate，`@AppStorage("lx.searchSource")`）+ 设置齿轮
+- 顶部：自定义搜索框内嵌音源下拉 `SearchSource`（wy → tx → kw → kg → mg → aggregate，`@AppStorage("lx.searchSource")`）；工具栏只保留设置齿轮
 - `SearchScope`：只有 `.songs` / `.playlists`（歌手选项已移除）
 - 关键词为空且无结果时显示 `ChartsBoardBrowser`（内嵌排行榜卡片）；搜索时显示分段 Picker（单曲/歌单）
-- `search(reset:)`：
+- 切换音源时保留关键词和当前结果，立即用新音源重搜；`search(reset:preserveResults:)` 在 `preserveResults == true` 时不先清空旧结果
+- `search(reset:preserveResults:)`：
   - `.songs` 且 `reset`：先调用 `SearchService.artistHotSongs(platform:keyword:)` / `artistHotSongsAll(keyword:)`；**搜索词归一化后完全等于歌手名** → 直接展示该歌手热门歌曲（`hasMore = false`，不按音质重排）；否则正常搜索 + `sortByQuality`（音质优先、同音质保序）
   - `.playlists`：`searchPlaylists` / `searchPlaylistsAll`
 - `loadMore()`：分页（仅普通搜索；歌手热歌不翻页）

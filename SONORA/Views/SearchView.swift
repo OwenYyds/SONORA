@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 搜索音源选择：网易云 / QQ音乐 优先，聚合搜索排最后
 enum SearchSource: String, CaseIterable, Identifiable {
@@ -67,12 +68,11 @@ struct SearchView: View {
         SearchSource(rawValue: searchSourceRaw) ?? .wy
     }
 
-    /// 切换音源后，如果已有搜索词就重新搜索
+    /// 切换音源后保留当前关键词和结果，直接用新音源重新搜索。
     private func rerunSearchIfNeeded() {
         let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        clearResults()
-        Task { await search(reset: true) }
+        Task { await search(reset: true, preserveResults: true) }
     }
 
     /// 音质评分：取歌曲可用音质里最高的一档
@@ -95,6 +95,8 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                searchBar
+
                 // 搜索时才显示类型切换；默认显示排行榜卡片时隐藏
                 if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyResults || isSearching {
                     Picker("类型", selection: $scope) {
@@ -117,31 +119,7 @@ struct SearchView: View {
             .navigationTitle("音乐搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    // 搜索音源下拉框（默认网易云，聚合搜索在最后）
-                    Menu {
-                        ForEach(SearchSource.allCases) { item in
-                            Button {
-                                searchSourceRaw = item.rawValue
-                                rerunSearchIfNeeded()
-                            } label: {
-                                if item.rawValue == searchSourceRaw {
-                                    Label(item.title, systemImage: "checkmark")
-                                } else {
-                                    Text(item.title)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 2) {
-                            Text(currentSource.title)
-                                .font(.system(size: 14, weight: .medium))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                    }
-                    .accessibilityLabel("搜索音源")
-
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showSettings = true
                     } label: {
@@ -149,14 +127,6 @@ struct SearchView: View {
                     }
                     .accessibilityLabel("设置")
                 }
-            }
-            .searchable(
-                text: $keyword,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索单曲 / 歌单"
-            )
-            .onSubmit(of: .search) {
-                Task { await search(reset: true) }
             }
             .onChange(of: scope) { _, _ in
                 clearResults()
@@ -236,6 +206,78 @@ struct SearchView: View {
                 }
             }
         }
+    }
+
+    /// 搜索框尾部内嵌音源选择；切换音源保留关键词与当前结果，并立即用新音源重搜。
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            TextField("搜索单曲 / 歌单", text: $keyword)
+                .font(.system(size: 17))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit {
+                    Task { await search(reset: true) }
+                }
+
+            if !keyword.isEmpty {
+                Button {
+                    keyword = ""
+                    clearResults()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 1, height: 20)
+
+            Menu {
+                ForEach(SearchSource.allCases) { item in
+                    Button {
+                        searchSourceRaw = item.rawValue
+                        rerunSearchIfNeeded()
+                    } label: {
+                        if item.rawValue == searchSourceRaw {
+                            Label(item.title, systemImage: "checkmark")
+                        } else {
+                            Text(item.title)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 2) {
+                    Text(currentSource.title)
+                        .font(.system(size: 13, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+            }
+            .accessibilityLabel("搜索音源")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
     }
 
     private var hasAnyResults: Bool {
@@ -496,13 +538,18 @@ struct SearchView: View {
         isSearching = false
     }
 
-    private func search(reset: Bool) async {
+    private func search(reset: Bool, preserveResults: Bool = false) async {
         let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let token = UUID()
         if reset {
             page = 1
-            clearResults()
+            if preserveResults {
+                // 切换音源：让旧请求失效，但先保留旧结果，等新结果回来再替换。
+                searchToken = UUID()
+            } else {
+                clearResults()
+            }
         }
         searchToken = token
         let source = currentSource
