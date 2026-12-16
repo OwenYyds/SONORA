@@ -68,6 +68,9 @@ final class KaraokeLyricsUIView: UIView {
     private var layoutWidth: CGFloat = 0
     private var layoutHeight: CGFloat = 0
     private var blurToken = UUID()
+    private var isUserScrolling = false
+    private var autoAlignSuspended = false
+    private var autoAlignResumeAt: CFTimeInterval = 0
 
     private let horizontalInset: CGFloat = 20
     private let lineSpacing: CGFloat = 18
@@ -131,6 +134,10 @@ final class KaraokeLyricsUIView: UIView {
         let pointInContent = gesture.location(in: contentView)
         // 轻点歌词行：跳到该行。全屏切换由按住并上下滑动负责。
         if let node = lineNodes.first(where: { $0.container.frame.insetBy(dx: -8, dy: -4).contains(pointInContent) }) {
+            isUserScrolling = false
+            autoAlignSuspended = false
+            autoAlignResumeAt = 0
+            updateBlurLevels()
             onSeek?(node.line.start)
         }
     }
@@ -250,6 +257,9 @@ final class KaraokeLyricsUIView: UIView {
 
     private func rebuild() {
         guard let document, layoutWidth > 0 else { return }
+        isUserScrolling = false
+        autoAlignSuspended = false
+        autoAlignResumeAt = 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentView.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
@@ -331,6 +341,11 @@ final class KaraokeLyricsUIView: UIView {
     private func sync(force: Bool) {
         guard let document, let player, !document.isEmpty else { return }
         if !isActive, !force { return }
+        if force {
+            isUserScrolling = false
+            autoAlignSuspended = false
+            autoAlignResumeAt = 0
+        }
         let playing = player.isPlaying
         if let link = displayLink {
             let fps = playing ? 60 : 15
@@ -338,7 +353,14 @@ final class KaraokeLyricsUIView: UIView {
                 link.preferredFramesPerSecond = fps
             }
         }
+        // 用户手动滚动结束后等待 500ms，再恢复自动对齐；暂停状态也要检查。
+        if autoAlignSuspended, !isUserScrolling, CACurrentMediaTime() >= autoAlignResumeAt {
+            autoAlignSuspended = false
+            updateBlurLevels()
+            scrollToActive(animated: true)
+        }
         let time = player.preciseTime + leadTime
+        let timeJumped = lastTime >= 0 && abs(time - lastTime) > 2.0
         if !force, !playing, lastPlaying == playing, abs(time - lastTime) < 0.0005 {
             return
         }
@@ -355,7 +377,15 @@ final class KaraokeLyricsUIView: UIView {
                 lineNodes[activeIndex].setActive(true)
             }
             updateBlurLevels()
-            scrollToActive(animated: !force)
+            if !isUserScrolling, !autoAlignSuspended {
+                let interludeActive: Bool = {
+                    guard index >= 0, index + 1 < document.lines.count else { return false }
+                    let current = document.lines[index]
+                    let next = document.lines[index + 1]
+                    return time > current.end && next.start - time > 2.0
+                }()
+                scrollToActive(animated: !force, isSeek: timeJumped, isInterlude: interludeActive)
+            }
         }
         if activeIndex >= 0, activeIndex < lineNodes.count {
             lineNodes[activeIndex].update(time: time)
@@ -366,6 +396,10 @@ final class KaraokeLyricsUIView: UIView {
     /// 当前行清晰，越远的非当前行模糊档位越高；手动滚动时全部恢复清晰以便阅读。
     private func updateBlurLevels() {
         guard !lineNodes.isEmpty else { return }
+        if isUserScrolling {
+            lineNodes.forEach { $0.setBlurLevel(0) }
+            return
+        }
         for (index, node) in lineNodes.enumerated() {
             let level: Int
             if activeIndex < 0 {
@@ -407,7 +441,21 @@ final class KaraokeLyricsUIView: UIView {
         CATransaction.commit()
     }
 
-    private func scrollToActive(animated: Bool) {
+    private func springParameters(for index: Int, isSeek: Bool, isInterlude: Bool) -> (duration: TimeInterval, damping: CGFloat) {
+        // 参考 AMLL 的 getPosYSpringPolicy：Seek/间奏更稳，普通播放按相邻行间隔动态调整。
+        if isSeek || isInterlude { return (0.65, 0.92) }
+        if index >= lineNodes.count - 1 { return (0.55, 0.90) }
+        guard index > 0 else { return (0.60, 0.90) }
+        let interval = lineNodes[index].line.start - lineNodes[index - 1].line.start
+        let clamped = min(max(interval, 0.1), 0.8)
+        let ratio = pow(max(0, 1 - (clamped - 0.1) / 0.7), 0.2)
+        let stiffness = 170 + ratio * 50
+        let duration = Double(2 * Double.pi / sqrt(stiffness)) * 1.1
+        let damping = CGFloat(0.86 + 0.05 * ratio)
+        return (duration, damping)
+    }
+
+    private func scrollToActive(animated: Bool, isSeek: Bool = false, isInterlude: Bool = false) {
         guard activeIndex >= 0, activeIndex < lineNodes.count else { return }
         let node = lineNodes[activeIndex]
         let anchor = scrollView.contentInset.top
@@ -418,10 +466,11 @@ final class KaraokeLyricsUIView: UIView {
         let point = CGPoint(x: 0, y: y)
 
         if animated {
+            let params = springParameters(for: activeIndex, isSeek: isSeek, isInterlude: isInterlude)
             UIView.animate(
-                withDuration: 0.5,
+                withDuration: params.duration,
                 delay: 0,
-                usingSpringWithDamping: 0.86,
+                usingSpringWithDamping: params.damping,
                 initialSpringVelocity: 0,
                 options: [.allowUserInteraction, .beginFromCurrentState]
             ) {
@@ -431,9 +480,31 @@ final class KaraokeLyricsUIView: UIView {
             scrollView.setContentOffset(point, animated: false)
         }
     }
+
+    private func finishUserScroll() {
+        isUserScrolling = false
+        autoAlignSuspended = true
+        autoAlignResumeAt = CACurrentMediaTime() + 0.5
+        updateBlurLevels()
+    }
 }
 
-extension KaraokeLyricsUIView: UIScrollViewDelegate {}
+extension KaraokeLyricsUIView: UIScrollViewDelegate {
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isUserScrolling = true
+        autoAlignSuspended = true
+        autoAlignResumeAt = 0
+        updateBlurLevels()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { finishUserScroll() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        finishUserScroll()
+    }
+}
 
 // MARK: - Line node
 
