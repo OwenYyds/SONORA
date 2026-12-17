@@ -1,14 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// 搜索音源选择：网易云 / QQ音乐 优先，聚合搜索排最后
+/// 搜索音源选择：网易云 / QQ音乐 优先
 enum SearchSource: String, CaseIterable, Identifiable {
     case wy
     case tx
     case kw
     case kg
     case mg
-    case aggregate
 
     var id: String { rawValue }
 
@@ -19,18 +18,16 @@ enum SearchSource: String, CaseIterable, Identifiable {
         case .kw: return "酷我"
         case .kg: return "酷狗"
         case .mg: return "咪咕"
-        case .aggregate: return "聚合搜索"
         }
     }
 
-    var platform: MusicPlatform? {
+    var platform: MusicPlatform {
         switch self {
         case .wy: return .wy
         case .tx: return .tx
         case .kw: return .kw
         case .kg: return .kg
         case .mg: return .mg
-        case .aggregate: return nil
         }
     }
 }
@@ -685,12 +682,9 @@ struct SearchView: View {
         case .songs:
             // 搜索词正好是某位歌手名：直接返回该歌手的热门歌曲
             if reset {
-                let hot: [MusicTrack]?
-                if let platform = source.platform {
-                    hot = await SearchService.shared.artistHotSongs(platform: platform, keyword: text, limit: 30)
-                } else {
-                    hot = await SearchService.shared.artistHotSongsAll(keyword: text, limit: 30)
-                }
+                let hot = await SearchService.shared.artistHotSongs(
+                    platform: source.platform, keyword: text, limit: 30
+                )
                 guard searchToken == token else { return }
                 if let hot, !hot.isEmpty {
                     results = hot
@@ -702,10 +696,15 @@ struct SearchView: View {
                 }
             }
             let items: [MusicTrack]
-            if let platform = source.platform {
-                items = (try? await SearchService.shared.search(platform: platform, keyword: text, page: page, limit: 30)) ?? []
-            } else {
-                items = await SearchService.shared.searchAll(keyword: text, page: page)
+            do {
+                items = try await fetchSongs(source: source, text: text, page: page)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard searchToken == token else { return }
+                errorMessage = error.localizedDescription
+                isSearching = false
+                return
             }
             guard searchToken == token else { return }
             if reset {
@@ -721,10 +720,15 @@ struct SearchView: View {
             Task { await enrichCovers(snapshot, token: token) }
         case .playlists:
             let items: [PlaylistResult]
-            if let platform = source.platform {
-                items = (try? await SearchService.shared.searchPlaylists(platform: platform, keyword: text, page: page, limit: 30)) ?? []
-            } else {
-                items = await SearchService.shared.searchPlaylistsAll(keyword: text, page: page)
+            do {
+                items = try await fetchPlaylists(source: source, text: text, page: page)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard searchToken == token else { return }
+                errorMessage = error.localizedDescription
+                isSearching = false
+                return
             }
             guard searchToken == token else { return }
             if reset {
@@ -747,49 +751,86 @@ struct SearchView: View {
         let token = searchToken
         let requestedScope = scope
         let source = currentSource
-        page += 1
+        let nextPage = page + 1
         let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         switch requestedScope {
         case .songs:
             let items: [MusicTrack]
-            if let platform = source.platform {
-                items = (try? await SearchService.shared.search(platform: platform, keyword: text, page: page, limit: 30)) ?? []
-            } else {
-                items = await SearchService.shared.searchAll(keyword: text, page: page)
+            do {
+                items = try await fetchSongs(source: source, text: text, page: nextPage)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard searchToken == token, scope == requestedScope else { return }
+                errorMessage = error.localizedDescription
+                return
             }
             guard searchToken == token, scope == requestedScope else { return }
+            page = nextPage
             let existing = Set(results.map(\.id))
-            results.append(contentsOf: items.filter { !existing.contains($0.id) })
+            let appended = items.filter { !existing.contains($0.id) }
+            results.append(contentsOf: appended)
             results = sortByQuality(results)
             hasMore = !items.isEmpty
+            if !appended.isEmpty {
+                Task { await enrichCovers(appended, token: token) }
+            }
         case .playlists:
             let items: [PlaylistResult]
-            if let platform = source.platform {
-                items = (try? await SearchService.shared.searchPlaylists(platform: platform, keyword: text, page: page, limit: 30)) ?? []
-            } else {
-                items = await SearchService.shared.searchPlaylistsAll(keyword: text, page: page)
+            do {
+                items = try await fetchPlaylists(source: source, text: text, page: nextPage)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard searchToken == token, scope == requestedScope else { return }
+                errorMessage = error.localizedDescription
+                return
             }
             guard searchToken == token, scope == requestedScope else { return }
+            page = nextPage
             let existingPlaylists = Set(playlistResults.map(\.id))
             playlistResults.append(contentsOf: items.filter { !existingPlaylists.contains($0.id) })
             hasMore = !items.isEmpty
         }
     }
 
+    private func fetchSongs(source: SearchSource, text: String, page: Int) async throws -> [MusicTrack] {
+        try await SearchService.shared.search(platform: source.platform, keyword: text, page: page, limit: 30)
+    }
+
+    private func fetchPlaylists(source: SearchSource, text: String, page: Int) async throws -> [PlaylistResult] {
+        try await SearchService.shared.searchPlaylists(platform: source.platform, keyword: text, page: page, limit: 30)
+    }
+
     private func enrichCovers(_ items: [MusicTrack], token: UUID) async {
-        await withTaskGroup(of: (Int, URL?).self) { group in
-            for (index, track) in items.enumerated() where track.imageURL == nil {
+        let targets = items.filter { $0.imageURL == nil }
+        guard !targets.isEmpty else { return }
+        let maxConcurrent = 6
+        await withTaskGroup(of: (String, URL?).self) { group in
+            var nextIndex = 0
+            // 限制并发，避免一次搜索同时发出几十个封面请求
+            while nextIndex < min(maxConcurrent, targets.count) {
+                let track = targets[nextIndex]
+                nextIndex += 1
                 group.addTask {
-                    (index, await CoverService.shared.coverURL(for: track))
+                    (track.id, await CoverService.shared.coverURL(for: track))
                 }
             }
-            for await (index, url) in group {
-                guard let url,
-                      searchToken == token,
-                      index < results.count,
-                      index < items.count,
-                      results[index].id == items[index].id else { continue }
-                results[index].imageURL = url
+            while let (trackID, url) = await group.next() {
+                // 结果列表可能已重排/过滤，按 id 定位而不是按下标
+                if let url,
+                   searchToken == token,
+                   let index = results.firstIndex(where: { $0.id == trackID }),
+                   results[index].imageURL == nil {
+                    results[index].imageURL = url
+                }
+                if !Task.isCancelled, nextIndex < targets.count {
+                    let track = targets[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        (track.id, await CoverService.shared.coverURL(for: track))
+                    }
+                }
             }
         }
     }
@@ -832,14 +873,26 @@ struct SearchPlaylistView: View {
     @State private var page = 1
     @State private var hasMore = false
     @State private var isLoadingMore = false
+    @State private var loadMoreFailed = false
     @State private var isSaving = false
+    @State private var loadFailed = false
 
     private let pageSize = 100
+
+    private var isFavorited: Bool {
+        playlists.playlists.contains { $0.name == playlist.name }
+    }
 
     var body: some View {
         Group {
                 if tracks.isEmpty && isLoading {
                     ProgressView("正在加载歌单")
+                } else if tracks.isEmpty && loadFailed {
+                    VStack(spacing: 12) {
+                        ContentUnavailableView("加载失败", systemImage: "exclamationmark.triangle")
+                        Button("重试") { Task { await load() } }
+                            .buttonStyle(.bordered)
+                    }
                 } else if tracks.isEmpty {
                     ContentUnavailableView("歌单为空", systemImage: "music.note.list")
                 } else {
@@ -866,11 +919,19 @@ struct SearchPlaylistView: View {
                                     }
                             }
 
-                            if hasMore || isLoadingMore {
+                            if hasMore || isLoadingMore || loadMoreFailed {
                                 HStack {
                                     Spacer()
                                     if isLoadingMore {
                                         ProgressView().controlSize(.small)
+                                    } else if loadMoreFailed {
+                                        Button("重试加载") {
+                                            loadMoreFailed = false
+                                            Task { await loadMore() }
+                                        }
+                                        .font(.system(size: 13))
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(AM.accent)
                                     } else {
                                         ProgressView().controlSize(.small).hidden()
                                     }
@@ -878,6 +939,7 @@ struct SearchPlaylistView: View {
                                 }
                                 .frame(height: 44)
                                 .onAppear {
+                                    guard !loadMoreFailed else { return }
                                     Task { await loadMore() }
                                 }
                             }
@@ -897,11 +959,11 @@ struct SearchPlaylistView: View {
                         if isSaving {
                             ProgressView().controlSize(.small)
                         } else {
-                            Image(systemName: "heart")
+                            Image(systemName: isFavorited ? "heart.fill" : "heart")
                         }
                     }
-                    .disabled(isSaving || tracks.isEmpty)
-                    .accessibilityLabel("收藏歌单")
+                    .disabled(isSaving || tracks.isEmpty || isFavorited)
+                    .accessibilityLabel(isFavorited ? "已收藏歌单" : "收藏歌单")
                 }
             }
             .task { await load() }
@@ -992,11 +1054,16 @@ struct SearchPlaylistView: View {
         isLoading = true
         defer { isLoading = false }
         do {
+            loadFailed = false
             let first = try await SearchService.shared.playlistSongs(playlist, page: 1, limit: pageSize)
             tracks = first
             page = 1
             hasMore = first.count >= pageSize
+            loadMoreFailed = false
+        } catch is CancellationError {
+            return
         } catch {
+            loadFailed = tracks.isEmpty
             errorMessage = error.localizedDescription
         }
     }
@@ -1012,17 +1079,21 @@ struct SearchPlaylistView: View {
             let existing = Set(tracks.map(\.id))
             let fresh = next.filter { !existing.contains($0.id) }
             hasMore = next.count >= pageSize && !fresh.isEmpty
+            loadMoreFailed = false
             tracks.append(contentsOf: fresh)
             DebugLog.write("[PLAYLIST] loaded page=\(page) total=\(tracks.count) hasMore=\(hasMore)")
+        } catch is CancellationError {
+            return
         } catch {
-            hasMore = false
+            // 保留 hasMore 并显示重试按钮，避免一次失败后永久停在半截歌单
+            loadMoreFailed = true
             DebugLog.write("[PLAYLIST] load more failed \(error.localizedDescription)")
         }
     }
 
     /// 收藏歌单：把剩余页也拉完，整份存成本地歌单
     private func savePlaylist() async {
-        guard !isSaving else { return }
+        guard !isSaving, !isFavorited else { return }
         isSaving = true
         defer { isSaving = false }
 

@@ -63,7 +63,11 @@ final class AudioEnergyAnalyzer: @unchecked Sendable {
                 let analyzer = Unmanaged<AudioEnergyAnalyzer>.fromOpaque(storage).takeUnretainedValue()
                 analyzer.prepare(format: processingFormat.pointee)
             },
-            unprepare: { _ in },
+            unprepare: { tap in
+                let storage = MTAudioProcessingTapGetStorage(tap)
+                let analyzer = Unmanaged<AudioEnergyAnalyzer>.fromOpaque(storage).takeUnretainedValue()
+                analyzer.unprepare()
+            },
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let analyzer = Unmanaged<AudioEnergyAnalyzer>.fromOpaque(storage).takeUnretainedValue()
@@ -104,6 +108,11 @@ final class AudioEnergyAnalyzer: @unchecked Sendable {
         isFloat = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0
         isNonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
 
+        // 重复 prepare 时先释放旧 FFT setup，避免泄漏
+        if let fftSetup {
+            vDSP_destroy_fftsetup(fftSetup)
+            self.fftSetup = nil
+        }
         fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))
         window = [Float](repeating: 0, count: fftSize)
         vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
@@ -111,6 +120,13 @@ final class AudioEnergyAnalyzer: @unchecked Sendable {
         imagp = [Float](repeating: 0, count: fftSize / 2)
         magnitudes = [Float](repeating: 0, count: fftSize / 2)
         samples = [Float](repeating: 0, count: fftSize)
+    }
+
+    private func unprepare() {
+        if let fftSetup {
+            vDSP_destroy_fftsetup(fftSetup)
+            self.fftSetup = nil
+        }
     }
 
     private func process(bufferList: UnsafeMutablePointer<AudioBufferList>, frames: Int) {

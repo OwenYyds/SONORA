@@ -17,6 +17,7 @@ struct LibrarySnapshot {
 
     static func build(playlists: [UserPlaylist], downloads: [DownloadRecord]) -> LibrarySnapshot {
         var order: [String] = []
+        var orderSet = Set<String>()
         var map: [String: LibraryTrack] = [:]
 
         // 下载优先（带本地文件）
@@ -24,7 +25,7 @@ struct LibrarySnapshot {
             let key = record.id
             let track = record.musicTrack
             map[key] = LibraryTrack(track: track, isDownloaded: true, addedAt: record.downloadedAt)
-            if !order.contains(key) { order.append(key) }
+            if orderSet.insert(key).inserted { order.append(key) }
         }
 
         for playlist in playlists {
@@ -39,7 +40,7 @@ struct LibrarySnapshot {
                     )
                 } else {
                     map[key] = LibraryTrack(track: track, isDownloaded: false, addedAt: saved.addedAt ?? playlist.updatedAt)
-                    order.append(key)
+                    if orderSet.insert(key).inserted { order.append(key) }
                 }
             }
         }
@@ -60,15 +61,25 @@ struct LibrarySnapshot {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    var albums: [(name: String, artist: String, songs: [LibraryTrack])] {
+    var albums: [(id: String, name: String, artist: String, songs: [LibraryTrack])] {
         var groups: [String: [LibraryTrack]] = [:]
+        var displayNames: [String: String] = [:]
         for item in songs {
             let name = item.track.albumName.trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else { continue }
-            groups[name, default: []].append(item)
+            // 同名但不同歌手的专辑不能合并；有平台专辑 id 时优先按 id 分组
+            let albumId = item.track.albumId.trimmingCharacters(in: .whitespaces)
+            let key: String
+            if !albumId.isEmpty {
+                key = "\(item.track.platform.rawValue)_\(albumId)"
+            } else {
+                key = "\(name.lowercased())|\(item.track.singer.lowercased())"
+            }
+            groups[key, default: []].append(item)
+            if displayNames[key] == nil { displayNames[key] = name }
         }
         return groups
-            .map { (name: $0.key, artist: $0.value.first?.track.singer ?? "", songs: $0.value) }
+            .map { (id: $0.key, name: displayNames[$0.key] ?? $0.key, artist: $0.value.first?.track.singer ?? "", songs: $0.value) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
@@ -124,24 +135,35 @@ final class ArtistArtworkService {
         if stored[key] != nil { return nil }   // 已查询过但没有结果
 
         let normalized = SearchService.normalizeForMatch(key)
+        var hadSuccessfulResponse = false
         for platform in [MusicPlatform.wy, .kg, .kw] {
-            guard let results = try? await SearchService.shared.searchArtists(
-                platform: platform, keyword: key, page: 1, limit: 5
-            ) else { continue }
-            let match = results.first {
-                SearchService.normalizeForMatch($0.name) == normalized && $0.imageURL != nil
-            } ?? results.first { $0.imageURL != nil }
-            if let url = match?.imageURL {
-                memory[key] = url
-                var dict = stored
-                dict[key] = url.absoluteString
-                stored = dict
-                return url
+            do {
+                let results = try await SearchService.shared.searchArtists(
+                    platform: platform, keyword: key, page: 1, limit: 5
+                )
+                hadSuccessfulResponse = true
+                // 只接受完全匹配的歌手，避免把搜索第一条别人的照片当头像
+                if let url = results.first(where: {
+                    SearchService.normalizeForMatch($0.name) == normalized && $0.imageURL != nil
+                })?.imageURL {
+                    memory[key] = url
+                    var dict = stored
+                    dict[key] = url.absoluteString
+                    stored = dict
+                    return url
+                }
+            } catch is CancellationError {
+                return nil
+            } catch {
+                continue
             }
         }
-        var dict = stored
-        dict[key] = ""
-        stored = dict
+        // 只有至少一个平台成功返回且确实没有匹配时才写负缓存；网络全失败下次仍可重试
+        if hadSuccessfulResponse {
+            var dict = stored
+            dict[key] = ""
+            stored = dict
+        }
         return nil
     }
 }
@@ -417,7 +439,10 @@ struct LibrarySongsView: View {
     }
 
     var body: some View {
-        Group {
+        // 过滤/排序每次 body 求值只做一次，避免每一行重复过滤和映射
+        let items = filtered
+        let queue = items.map(\.track)
+        return Group {
             if snapshot.songs.isEmpty {
                 ContentUnavailableView("媒体库还没有歌曲", systemImage: "music.note")
             } else {
@@ -456,7 +481,7 @@ struct LibrarySongsView: View {
                         }
                     }
 
-                    if filtered.isEmpty {
+                    if items.isEmpty {
                         ContentUnavailableView.search(text: query)
                             .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
                             .listRowSeparator(.hidden)
@@ -464,17 +489,17 @@ struct LibrarySongsView: View {
                     } else {
                         Section {
                             AMPlayShuffleBar(
-                                isEnabled: !filtered.isEmpty,
-                                onPlay: { play(from: filtered) },
-                                onShuffle: { shuffle(from: filtered) }
+                                isEnabled: !items.isEmpty,
+                                onPlay: { play(from: items) },
+                                onShuffle: { shuffle(from: items) }
                             )
                             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                         }
 
-                        ForEach(filtered) { item in
-                            LibrarySongRow(item: item, queue: filtered.map(\.track))
+                        ForEach(items) { item in
+                            LibrarySongRow(item: item, queue: queue)
                         }
                     }
                 }
@@ -629,9 +654,7 @@ struct LibrarySongRow: View {
 
     private var displayTrack: MusicTrack {
         var track = item.track
-        if let record = downloads.records.first(where: {
-            $0.id == track.id || ($0.platform == track.platform && $0.songmid == track.songmid)
-        }) {
+        if let record = downloads.record(for: track) {
             track.localCoverURL = downloads.coverURL(record)
         }
         return track
@@ -704,7 +727,8 @@ struct FavoritesView: View {
                                 item: LibraryTrack(
                                     track: track,
                                     isDownloaded: downloads.isDownloaded(track),
-                                    addedAt: saved.addedAt ?? Date()
+                                    // 旧数据缺 addedAt 时用稳定值，避免每次重绘生成新 Date 导致行重算
+                                    addedAt: saved.addedAt ?? .distantPast
                                 ),
                                 queue: queue
                             )
@@ -865,7 +889,7 @@ struct LibraryAlbumsView: View {
     @EnvironmentObject private var chrome: BottomChromeModel
     @State private var query = ""
 
-    private var filtered: [(name: String, artist: String, songs: [LibraryTrack])] {
+    private var filtered: [(id: String, name: String, artist: String, songs: [LibraryTrack])] {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return snapshot.albums }
         return snapshot.albums.filter { LibrarySearch.matches(query, fields: [$0.name, $0.artist]) }
     }
@@ -887,7 +911,7 @@ struct LibraryAlbumsView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                     } else {
-                        ForEach(filtered, id: \.name) { album in
+                        ForEach(filtered, id: \.id) { album in
                             NavigationLink {
                                 LibrarySongsView(snapshot: LibrarySnapshot(songs: album.songs))
                             } label: {

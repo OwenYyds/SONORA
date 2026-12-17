@@ -8,6 +8,7 @@ final class LyricsController: ObservableObject {
     @Published private(set) var status: LyricsStatus = .idle
 
     private(set) var loadedTrackID: String?
+    private var loadedKey: String?
     private var loadToken = UUID()
 
     var hasLyrics: Bool {
@@ -15,13 +16,19 @@ final class LyricsController: ObservableObject {
         return !document.isEmpty
     }
 
-    private func cacheKey(for track: MusicTrack) -> String {
-        [
+    private func cacheKey(for track: MusicTrack, source: SourceManager) -> String {
+        let duration = track.duration
+        let durationText = duration.isFinite && duration > 0
+            ? String(Int(min(duration, 86_400).rounded()))
+            : "0"
+        return [
+            // 解析结果也按音源隔离，切换音源后不会命中旧音源解析出的歌词
+            source.stored?.id.uuidString ?? "none",
             track.platform.rawValue,
             track.songmid,
             track.name,
             track.singer,
-            String(Int(track.duration.rounded())),
+            durationText,
         ].joined(separator: "|")
     }
 
@@ -30,17 +37,19 @@ final class LyricsController: ObservableObject {
         document = nil
         status = .idle
         loadedTrackID = nil
+        loadedKey = nil
     }
 
     /// 加载歌词。同一首歌只请求一次，force 用于手动重试。
     func load(track: MusicTrack, source: SourceManager, force: Bool = false) async {
-        if !force, loadedTrackID == track.id, status == .loaded { return }
-        if !force, loadedTrackID == track.id, case .loading = status { return }
+        let key = cacheKey(for: track, source: source)
+        if !force, loadedKey == key, status == .loaded { return }
+        if !force, loadedKey == key, case .loading = status { return }
 
-        let key = cacheKey(for: track)
         if !force, let cached = LyricCache.shared.document(for: key) {
             loadToken = UUID()
             loadedTrackID = track.id
+            loadedKey = key
             document = cached
             status = .loaded
             return
@@ -49,6 +58,7 @@ final class LyricsController: ObservableObject {
         let token = UUID()
         loadToken = token
         loadedTrackID = track.id
+        loadedKey = key
         document = nil
         status = .loading
 
@@ -61,13 +71,18 @@ final class LyricsController: ObservableObject {
             let wordLyric = (payload["lxlyric"] as? String) ?? ""
             let romanization = (payload["rlyric"] as? String) ?? (payload["romalrc"] as? String) ?? ""
 
-            guard let parsed = LyricsParser.parse(
-                lyric: lyric,
-                translation: translation,
-                wordLyric: wordLyric,
-                romanization: romanization,
-                duration: track.duration > 0 ? track.duration : nil
-            ) else {
+            // 解析放后台线程：长歌词/大量逐字时间在主线程解析会卡播放页转场与滚动
+            let parsed = await Task.detached(priority: .userInitiated) {
+                LyricsParser.parse(
+                    lyric: lyric,
+                    translation: translation,
+                    wordLyric: wordLyric,
+                    romanization: romanization,
+                    duration: track.duration > 0 ? track.duration : nil
+                )
+            }.value
+            guard loadToken == token else { return }
+            guard let parsed else {
                 document = nil
                 status = .unavailable("暂无歌词")
                 DebugLog.write("[LYRIC] empty \(track.name)")
@@ -78,6 +93,9 @@ final class LyricsController: ObservableObject {
             document = parsed
             status = .loaded
             DebugLog.write("[LYRIC] loaded \(track.name) lines=\(parsed.lines.count) source=\(parsed.source)")
+        } catch is CancellationError {
+            // 切歌/页面消失导致的取消不应显示成“暂无歌词”
+            return
         } catch {
             guard loadToken == token else { return }
             document = nil

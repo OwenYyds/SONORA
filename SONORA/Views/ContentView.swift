@@ -18,7 +18,13 @@ final class PlayerPresentationModel: ObservableObject {
     }
 
     func updateMiniPlayerFrame(_ frame: CGRect) {
-        guard frame.height > 1, abs(frame.minY - miniPlayerFrame.minY) > 0.5 || abs(frame.height - miniPlayerFrame.height) > 0.5 else { return }
+        // 位置或尺寸任一变化都要更新（旋转/分屏时可能只变宽或水平位移）
+        guard frame.width > 40, frame.height > 1 else { return }
+        let old = miniPlayerFrame
+        guard abs(frame.minX - old.minX) > 0.5
+            || abs(frame.minY - old.minY) > 0.5
+            || abs(frame.width - old.width) > 0.5
+            || abs(frame.height - old.height) > 0.5 else { return }
         miniPlayerFrame = frame
     }
 }
@@ -306,6 +312,8 @@ private struct PlayerOverlayShell: View {
     @State private var shellVisible = false
     @State private var shellExpanded = false
     @State private var contentOpacity: Double = 0
+    /// 收起代次：800ms 延迟隐藏只对最近一次收起生效，避免快速开关时提前隐藏
+    @State private var collapseToken = UUID()
 
     private let spring = Animation.spring(response: 0.42, dampingFraction: 0.86)
 
@@ -372,6 +380,8 @@ private struct PlayerOverlayShell: View {
                     }
                 }
             } else {
+                let token = UUID()
+                collapseToken = token
                 withAnimation(spring) { shellExpanded = false }
                 withAnimation(.easeInOut(duration: 0.14).delay(0.28)) {
                     contentOpacity = 0
@@ -379,7 +389,7 @@ private struct PlayerOverlayShell: View {
                 Task {
                     // 等播放页完全淡出且 shell 缩回 mini player 后再隐藏，末帧不产生跳变。
                     try? await Task.sleep(nanoseconds: 800_000_000)
-                    guard !presentation.isPresented else { return }
+                    guard collapseToken == token, !presentation.isPresented else { return }
                     shellVisible = false
                 }
             }
@@ -776,10 +786,22 @@ struct DownloadManagerView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private static func timeText(_ date: Date) -> String {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "M月d日 HH:mm"
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static let dateTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter
+    }()
+
+    private static func timeText(_ date: Date) -> String {
+        let formatter = Calendar.current.isDateInToday(date) ? timeFormatter : dateTimeFormatter
         return formatter.string(from: date)
     }
 }
@@ -826,7 +848,9 @@ struct DownloadsView: View {
     }
 
     var body: some View {
-        Group {
+        // 过滤/排序每次 body 求值只做一次，避免多处访问反复排序
+        let records = filteredRecords
+        return Group {
             if downloads.records.isEmpty {
                 ContentUnavailableView("还没有下载", systemImage: "arrow.down.circle")
             } else {
@@ -836,7 +860,7 @@ struct DownloadsView: View {
                             .librarySearchRow()
                     }
 
-                    if filteredRecords.isEmpty {
+                    if records.isEmpty {
                         ContentUnavailableView.search(text: query)
                             .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
                             .listRowSeparator(.hidden)
@@ -845,9 +869,9 @@ struct DownloadsView: View {
                         if !isSelecting {
                             Section {
                                 AMPlayShuffleBar(
-                                    isEnabled: !filteredRecords.isEmpty,
-                                    onPlay: { playAll(filteredRecords) },
-                                    onShuffle: { shuffleAll(filteredRecords) }
+                                    isEnabled: !records.isEmpty,
+                                    onPlay: { playAll(records) },
+                                    onShuffle: { shuffleAll(records) }
                                 )
                                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                                 .listRowSeparator(.hidden)
@@ -855,7 +879,7 @@ struct DownloadsView: View {
                             }
                         }
 
-                        ForEach(filteredRecords) { record in
+                        ForEach(records) { record in
                             if isSelecting {
                                 Button {
                                     toggleSelection(record.id)
@@ -873,7 +897,7 @@ struct DownloadsView: View {
                                 row(record)
                             }
                         }
-                        .onDelete(perform: downloads.remove)
+                        .onDelete(perform: deleteFilteredRecords)
                     }
                 }
                 .listStyle(.plain)
@@ -883,14 +907,16 @@ struct DownloadsView: View {
                         selectionBar
                     }
                 }
+                .onChange(of: query) { _, _ in pruneSelection() }
+                .onChange(of: downloads.records.map(\.id)) { _, _ in pruneSelection() }
             }
         }
         .navigationTitle("已下载")
         .toolbar {
             if isSelecting {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(selectedIDs.count == filteredRecords.count ? "取消全选" : "全选") {
-                        if selectedIDs.count == filteredRecords.count {
+                    Button(allFilteredSelected ? "取消全选" : "全选") {
+                        if allFilteredSelected {
                             selectedIDs.removeAll()
                         } else {
                             selectedIDs = Set(filteredRecords.map(\.id))
@@ -991,6 +1017,25 @@ struct DownloadsView: View {
         } else {
             selectedIDs.insert(id)
         }
+    }
+
+    /// 列表按搜索/排序过滤后，左滑删除要按可见行映射到真实记录 id，不能用可见行下标直接删原始数组。
+    private func deleteFilteredRecords(_ offsets: IndexSet) {
+        let ids = Set(offsets.compactMap { filteredRecords.indices.contains($0) ? filteredRecords[$0].id : nil })
+        guard !ids.isEmpty else { return }
+        downloads.remove(ids: ids)
+        selectedIDs.subtract(ids)
+    }
+
+    private var allFilteredSelected: Bool {
+        let ids = Set(filteredRecords.map(\.id))
+        return !ids.isEmpty && ids.isSubset(of: selectedIDs)
+    }
+
+    /// 搜索条件变化后，隐藏的已选项不再保留，避免“删除所选”误删看不见的歌曲。
+    private func pruneSelection() {
+        let visible = Set(filteredRecords.map(\.id))
+        selectedIDs.formIntersection(visible)
     }
 
     private func rowLabel(_ record: DownloadRecord) -> some View {
@@ -1131,6 +1176,12 @@ struct PlaylistsView: View {
         }
     }
 
+    /// 过滤后的歌单列表下标与 store.playlists 原始下标不一致，按 id 删除。
+    private func deleteFilteredPlaylists(_ offsets: IndexSet) {
+        let ids = Set(offsets.compactMap { filteredPlaylists.indices.contains($0) ? filteredPlaylists[$0].id : nil })
+        for id in ids { store.delete(id) }
+    }
+
     var body: some View {
         Group {
             if store.playlists.isEmpty {
@@ -1162,7 +1213,7 @@ struct PlaylistsView: View {
                                 }
                             }
                         }
-                        .onDelete(perform: store.remove)
+                        .onDelete(perform: deleteFilteredPlaylists)
                     }
                 }
                 .listStyle(.plain)
@@ -1744,9 +1795,7 @@ struct PlaylistDetailView: View {
 
     private func track(for saved: SavedTrack) -> MusicTrack {
         var track = saved.musicTrack
-        if let record = downloads.records.first(where: {
-            $0.id == track.id || ($0.platform == track.platform && $0.songmid == track.songmid)
-        }) {
+        if let record = downloads.record(for: track) {
             track.localCoverURL = downloads.coverURL(record)
         }
         return track

@@ -28,6 +28,8 @@ final class PlayerEngine: NSObject, ObservableObject {
     var onPlaybackFinished: (() -> Void)?
     /// 音源返回的音频时长明显异常（如 13 秒广告片段）时回调，用于触发跨音源兜底
     var onInvalidDuration: ((MusicTrack) -> Void)?
+    /// AVPlayer 加载失败（地址过期/404/格式不支持）时回调，用于触发跨音源兜底
+    var onPlaybackFailed: ((MusicTrack) -> Void)?
     var onNextCommand: (() -> Void)?
     var onPreviousCommand: (() -> Void)?
     var nowPlayingQueueIndex: Int?
@@ -39,6 +41,8 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     private var artworkImage: UIImage?
     private var audioAnalyzer: AudioEnergyAnalyzer?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
 
     /// 供背景律动视图直接读取，不经过 @Published，避免高频刷新 SwiftUI。
     var audioEnergy: AudioEnergyAnalyzer.Energy {
@@ -48,8 +52,10 @@ final class PlayerEngine: NSObject, ObservableObject {
     override init() {
         super.init()
         loadLastPlayed()
-        configureAudioSession()
+        // 启动时只设置 category，不抢占音频会话；真正开始播放时再 setActive
+        configureAudioSession(activate: false)
         configureRemoteCommands()
+        observeAudioSession()
     }
 
     deinit {
@@ -58,6 +64,12 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
+        }
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+        if let routeChangeObserver {
+            NotificationCenter.default.removeObserver(routeChangeObserver)
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         artworkImage = nil
@@ -121,6 +133,9 @@ final class PlayerEngine: NSObject, ObservableObject {
                         if let track = self.current, Self.isSuspiciouslyShort(actual: seconds, expected: track.duration) {
                             DebugLog.write("[PLAY] suspicious short audio \(seconds)s for \(track.name) (expected \(track.duration)s)")
                             self.duration = seconds
+                            // 广告/试听片段立即暂停，避免兜底搜索期间继续播放
+                            self.player?.pause()
+                            self.isPlaying = false
                             self.onInvalidDuration?(track)
                             return
                         }
@@ -133,6 +148,10 @@ final class PlayerEngine: NSObject, ObservableObject {
                     self.isPlaying = false
                     self.errorMessage = item.error?.localizedDescription ?? "音频加载失败"
                     DebugLog.write("[PLAY] failed \(String(describing: item.error))")
+                    // 地址过期/404/格式不支持：交给协调器尝试跨音源兜底
+                    if let track = self.current {
+                        self.onPlaybackFailed?(track)
+                    }
                 default:
                     break
                 }
@@ -209,8 +228,11 @@ final class PlayerEngine: NSObject, ObservableObject {
         isPlaying = false
         isLoading = false
         current = nil
+        currentQuality = nil
         duration = 0
         progressModel.fraction = 0
+        artworkImage = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     func toggle() {
@@ -317,10 +339,53 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     // MARK: - Audio session / remote
 
-    private func configureAudioSession() {
+    private func configureAudioSession(activate: Bool = true) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [])
-        try? session.setActive(true)
+        if activate {
+            try? session.setActive(true)
+        }
+    }
+
+    /// 监听音频会话中断（来电/Siri）与耳机拔出，保证播放状态与实际音频一致
+    private func observeAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in self?.handleInterruption(note) }
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in self?.handleRouteChange(note) }
+        }
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began {
+            if isPlaying { pause() }
+        } else if type == .ended {
+            let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+            if options.contains(.shouldResume) {
+                resume()
+            }
+        }
+    }
+
+    private func handleRouteChange(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+              isPlaying else { return }
+        // 耳机拔出后暂停，避免外放突然响起
+        pause()
     }
 
     private func configureRemoteCommands() {
@@ -458,6 +523,10 @@ final class PlaybackCoordinator: ObservableObject {
         player.onInvalidDuration = { [weak self] track in
             guard let self else { return }
             Task { @MainActor in await self.handleInvalidDuration(track) }
+        }
+        player.onPlaybackFailed = { [weak self] track in
+            guard let self else { return }
+            Task { @MainActor in await self.handlePlaybackFailed(track) }
         }
         player.onNextCommand = { [weak self] in
             guard let self else { return }
@@ -666,9 +735,7 @@ final class PlaybackCoordinator: ObservableObject {
         player.nowPlayingQueueIndex = currentIndex
         player.nowPlayingQueueCount = queue.count
 
-        if let record = downloads.records.first(where: {
-            $0.id == track.id || ($0.platform == track.platform && $0.songmid == track.songmid)
-        }) {
+        if let record = downloads.record(for: track) {
             let fileURL = downloads.fileURL(record)
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 var localTrack = track
@@ -684,6 +751,8 @@ final class PlaybackCoordinator: ObservableObject {
 
         guard sources.info != nil else {
             errorMessage = "请先在「音源」页导入并加载 LX 音源"
+            // 队列已切到新歌，旧音频不能继续播放造成界面与声音不一致
+            player.pause()
             return
         }
 
@@ -698,6 +767,8 @@ final class PlaybackCoordinator: ObservableObject {
             }
             guard isCurrentPlayback(generation) else { return }
             DebugLog.write("[FALLBACK] gave up \(error.localizedDescription)")
+            // 所有来源都失败：暂停旧播放器，避免旧歌声音与新队列状态错位
+            player.pause()
         }
     }
 
@@ -728,6 +799,8 @@ final class PlaybackCoordinator: ObservableObject {
         guard !platforms.isEmpty else { return false }
 
         TipCenter.shared.error("《\(original.name)》当前音源（\(original.platform.title)）无法播放")
+        // 兜底搜索/请求可能持续数秒，先暂停旧音频
+        player.pause()
         await fallbackPause()
         guard isCurrentPlayback(generation) else { return false }
 
@@ -781,6 +854,24 @@ final class PlaybackCoordinator: ObservableObject {
 
         TipCenter.shared.error("所有音源都无法播放《\(original.name)》")
         return false
+    }
+
+    /// AVPlayer 加载失败（地址过期/404/格式不支持）：当作无法播放，走跨音源兜底
+    private func handlePlaybackFailed(_ track: MusicTrack) async {
+        guard currentTrack?.id == track.id || player.current?.id == track.id else { return }
+        let generation = beginPlaybackRequest()
+        invalidTriedPlatforms.insert(track.platform)
+        guard invalidTriedPlatforms.count < 5 else {
+            TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
+            player.stopForInvalidSource()
+            invalidTriedPlatforms.removeAll()
+            return
+        }
+        if await tryFallback(from: track, generation: generation) { return }
+        guard isCurrentPlayback(generation) else { return }
+        TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
+        player.stopForInvalidSource()
+        invalidTriedPlatforms.removeAll()
     }
 
     /// 音源返回了广告 / 过短音频：当作无法播放，走跨音源兜底

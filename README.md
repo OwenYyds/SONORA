@@ -6,9 +6,9 @@
 
 **一个用 SwiftUI 写的原生 iOS 音乐播放器，复用 LX Music 自定义音源。**
 
-原生界面 · Apple Music 风格 · 多平台聚合搜索 · 无 Electron / 无 React Native
+原生界面 · Apple Music 风格 · 多平台搜索 · 无 Electron / 无 React Native
 
-[![Version](https://img.shields.io/badge/Version-1.0.10-red)](https://github.com/OwenYyds/SONORA/releases)
+[![Version](https://img.shields.io/badge/Version-1.1.0-red)](https://github.com/OwenYyds/SONORA/releases)
 [![Release](https://img.shields.io/github/v/release/OwenYyds/SONORA?label=Release)](https://github.com/OwenYyds/SONORA/releases)
 [![Platform](https://img.shields.io/badge/Platform-iOS%2027%2B-black?logo=apple)](https://developer.apple.com/ios/)
 [![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)](https://swift.org)
@@ -45,7 +45,7 @@
 - 用 **JavaScriptCore** 运行 LX 的 `.js` 音源脚本，内置官方 `user-api-preload.js` 与原生桥（网络、MD5、AES、RSA、定时器）
 - 用 **AVPlayer** 做在线播放，支持后台播放、锁屏与灵动岛信息、系统音量、AirPlay
 - 用 **SwiftUI** 重写界面，整体对齐 Apple Music 的布局与交互（原生 Liquid Glass Tab 栏与底部迷你播放器配件）
-- 搜索默认按音源单选（网易云 / QQ音乐 优先），也可切换为聚合搜索，结果按音质优先排序
+- 搜索按音源单选（网易云 / QQ音乐 优先），结果按音质优先排序
 
 App **不内置任何音源、Key 或音源链接**，音源由使用者自行导入，保存在 App 沙盒内。
 
@@ -87,9 +87,8 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 
 ### 搜索
 
-- **单源搜索**：搜索框尾部内嵌音源下拉，顺序为 网易云 → QQ音乐 → 酷我 → 酷狗 → 咪咕 → 聚合搜索，默认网易云；切换音源保留当前关键词和结果并立即重搜
-- **搜索预测**：输入关键词时防抖请求平台补全（网易云 / QQ 音乐，其他平台与聚合搜索回退到搜索结果），下拉展示歌手、歌曲和「全部歌曲」，点击直接搜索
-- **聚合搜索**（可选）：并发查询酷我、酷狗、QQ音乐、网易云、咪咕，合并去重
+- **单源搜索**：搜索框尾部内嵌音源下拉，顺序为 网易云 → QQ音乐 → 酷我 → 酷狗 → 咪咕，默认网易云；切换音源保留当前关键词和结果并立即重搜
+- **搜索预测**：输入关键词时防抖请求平台补全（网易云 / QQ 音乐，其他平台回退到搜索结果），下拉展示歌手、歌曲和「全部歌曲」，点击直接搜索
 - 两种类型：单曲、歌单
 - **搜索歌手名返回热门歌曲**：单曲搜索时，如果搜索词正好是某位歌手名（完全匹配），直接返回该歌手的热门歌曲（网易云 / 酷我 / 酷狗走歌手热歌接口，QQ音乐 / 咪咕按歌手名搜歌兜底）
 - **结果按音质优先排序**：Hi-Res 无损 > 无损 > 320k > 128k，同音质保持相关度顺序
@@ -235,7 +234,7 @@ SONORA/
 │   │   ├── SourceManager.swift         # 音源导入/替换/移除、脚本自更新、脚本存储
 │   │   └── LXSourceRuntime.swift       # JavaScriptCore 宿主与原生桥
 │   ├── Search/
-│   │   └── SearchService.swift         # 多平台搜索、聚合排序、排行榜、歌单/歌手搜索
+│   │   └── SearchService.swift         # 多平台搜索、排行榜、歌单/歌手搜索
 │   ├── Player/
 │   │   └── PlayerEngine.swift          # AVPlayer、Now Playing、播放队列与播放模式
 │   ├── Lyrics/

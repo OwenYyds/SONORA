@@ -145,6 +145,8 @@ enum LyricProvider {
         var text = ""
         for item in list {
             let time = doubleValue(item["time"])
+            // 远端字段可能是 NaN/Infinity/超大值，直接 Int(time) 会触发运行时崩溃
+            guard time.isFinite, time >= 0, time < 10_000_000 else { continue }
             let content = stringValue(item["lineLyric"])
             let minutes = Int(time) / 60
             let seconds = time - Double(minutes * 60)
@@ -185,13 +187,16 @@ enum LyricProvider {
     // MARK: 酷狗（按歌名）
 
     private static func kugouLyricByKeyword(track: MusicTrack) async throws -> [String: Any] {
+        let durationMs = track.duration.isFinite && track.duration > 0
+            ? String(Int((min(track.duration, 86_400) * 1000).rounded()))
+            : ""
         var components = URLComponents(string: "https://krcs.kugou.com/search")
         components?.queryItems = [
             URLQueryItem(name: "ver", value: "1"),
             URLQueryItem(name: "man", value: "yes"),
             URLQueryItem(name: "client", value: "mobi"),
             URLQueryItem(name: "keyword", value: track.name),
-            URLQueryItem(name: "duration", value: track.duration > 0 ? String(Int(track.duration * 1000)) : ""),
+            URLQueryItem(name: "duration", value: durationMs),
             URLQueryItem(name: "hash", value: ""),
         ]
         guard let url = components?.url else { throw AppError.message("歌词地址无效") }

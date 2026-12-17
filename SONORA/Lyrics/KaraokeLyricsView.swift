@@ -75,7 +75,10 @@ final class KaraokeLyricsUIView: UIView {
     private var autoAlignSuspended = false
     private var autoAlignResumeAt: CFTimeInterval = 0
     private var blurLoadingIndices: Set<Int> = []
+    private var blurTasks: [Int: Task<Void, Never>] = [:]
     private var visibleNodeIndices: Set<Int> = []
+    /// 全屏转场期间宽度变化被延后，转场结束后需要重建布局
+    private var needsRebuildAfterTransition = false
 
     private let horizontalInset: CGFloat = 20
     private let lineSpacing: CGFloat = 18
@@ -177,6 +180,13 @@ final class KaraokeLyricsUIView: UIView {
     /// SwiftUI 移除视图时立即停表，避免 CADisplayLink 持有 target 导致离屏视图继续运行。
     func stopRendering() {
         stopDisplayLink()
+        cancelBlurTasks()
+    }
+
+    private func cancelBlurTasks() {
+        blurTasks.values.forEach { $0.cancel() }
+        blurTasks.removeAll()
+        blurLoadingIndices.removeAll()
     }
 
     func update(document: LyricsDocument, player: PlayerEngine, isActive: Bool, showsTranslation: Bool) {
@@ -199,9 +209,12 @@ final class KaraokeLyricsUIView: UIView {
             self.player = player
         }
         if wasTransitioning, !isTransitioning {
-            // 转场结束：按最终高度重新计算 inset，并回到当前行。
+            // 转场结束：按最终高度重新计算 inset，并回到当前行；期间宽度变化则重建布局
             updateInsets()
-            if activeIndex >= 0 {
+            if needsRebuildAfterTransition {
+                needsRebuildAfterTransition = false
+                rebuild()
+            } else if activeIndex >= 0 {
                 scrollToActive(animated: false)
             }
         }
@@ -235,6 +248,7 @@ final class KaraokeLyricsUIView: UIView {
         // 全屏转场时 SwiftUI 会逐帧改变 UIView 高度；这里只更新 scrollView 的 frame，
         // 避免每帧重算 contentInset / 滚动位置造成 ProMotion 掉帧。
         if isTransitioning {
+            if widthChanged { needsRebuildAfterTransition = true }
             return
         }
 
@@ -272,8 +286,11 @@ final class KaraokeLyricsUIView: UIView {
         autoAlignSuspended = false
         autoAlignResumeAt = 0
         blurToken = UUID()
-        blurLoadingIndices.removeAll()
+        cancelBlurTasks()
         visibleNodeIndices.removeAll()
+        // 外观切换后（trait change 会 rebuild）刷新间奏三点颜色
+        let dotColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
+        interludeDotLayers.forEach { $0.fillColor = dotColor }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentView.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
@@ -334,6 +351,9 @@ final class KaraokeLyricsUIView: UIView {
             let node = lineNodes[index]
             node.container.isHidden = true
             node.releaseBlurImages()
+            // 滚出视口后取消仍在排队的模糊生成
+            blurTasks.removeValue(forKey: index)?.cancel()
+            blurLoadingIndices.remove(index)
         }
         for index in newVisible {
             guard index < lineNodes.count else { continue }
@@ -349,11 +369,15 @@ final class KaraokeLyricsUIView: UIView {
         blurLoadingIndices.insert(index)
         let token = blurToken
         let view = self
-        Task.detached(priority: .utility) {
+        let task = Task.detached(priority: .utility) { [weak view, weak node] in
+            guard let view, let node, !Task.isCancelled else { return }
             let images = node.makeBlurredImages()
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard view.blurToken == token else { return }
+                view.blurTasks.removeValue(forKey: index)
                 view.blurLoadingIndices.remove(index)
+                guard !Task.isCancelled else { return }
                 if images.isEmpty {
                     node.markBlurGenerationFailed()
                 } else if !node.container.isHidden {
@@ -361,6 +385,7 @@ final class KaraokeLyricsUIView: UIView {
                 }
             }
         }
+        blurTasks[index] = task
     }
 
     // MARK: - Playback sync
@@ -989,13 +1014,17 @@ private final class LyricLineNode {
             let duration = max(0.02, word.end - word.start)
             var buffer = ""
             var chunkStartIndex = 0
+            var rubyAssigned = false
             for (index, char) in chars.enumerated() {
                 let candidate = buffer + String(char)
                 let candidateWidth = ceil((candidate as NSString).size(withAttributes: attributes).width)
                 if !buffer.isEmpty, candidateWidth > maxWidth {
                     let start = word.start + duration * Double(chunkStartIndex) / Double(total)
                     let end = word.start + duration * Double(index) / Double(total)
-                    result.append(LyricWord(text: buffer, start: start, end: max(start + 0.01, end), isEstimated: word.isEstimated))
+                    // 注音只挂在第一段上，避免长词拆行后注音跑到最后一段
+                    let ruby = rubyAssigned ? [] : word.ruby
+                    rubyAssigned = true
+                    result.append(LyricWord(text: buffer, start: start, end: max(start + 0.01, end), isEstimated: word.isEstimated, ruby: ruby))
                     buffer = String(char)
                     chunkStartIndex = index
                 } else {
@@ -1004,7 +1033,7 @@ private final class LyricLineNode {
             }
             if !buffer.isEmpty {
                 let start = word.start + duration * Double(chunkStartIndex) / Double(total)
-                result.append(LyricWord(text: buffer, start: start, end: word.end, isEstimated: word.isEstimated, ruby: word.ruby))
+                result.append(LyricWord(text: buffer, start: start, end: word.end, isEstimated: word.isEstimated, ruby: rubyAssigned ? [] : word.ruby))
             }
         }
         return result
@@ -1526,9 +1555,10 @@ private final class LyricLineNode {
         if usesContinuousHighlight {
             for row in highlightRows {
                 var front: CGFloat = 0
-                for token in row.tokens {
+                for (tokenIndex, token) in row.tokens.enumerated() {
                     if time <= token.word.start {
-                        front = token.x
+                        // 对唱行右对齐时首个 token 的 x 是偏移量；首词开始前不应提前点亮
+                        front = tokenIndex == 0 ? 0 : token.x
                         break
                     } else if time < token.word.end {
                         let duration = max(0.01, token.word.end - token.word.start)

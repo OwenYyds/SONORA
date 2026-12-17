@@ -15,8 +15,6 @@ enum MusicPlatform: String, CaseIterable, Identifiable, Codable {
     case wy
     case mg
 
-    static let searchable: [MusicPlatform] = [.kw, .kg, .tx, .wy, .mg]
-
     var id: String { rawValue }
 
     var title: String {
@@ -178,6 +176,21 @@ func doubleValue(_ value: Any?) -> Double {
     return 0
 }
 
+/// Double → Int 安全转换：非有限值或超出 Int 范围时回退，避免 `Int(Double)` 运行时崩溃。
+func safeInt(_ value: Double, fallback: Int = 0) -> Int {
+    guard value.isFinite, value > Double(Int.min), value < Double(Int.max) else { return fallback }
+    return Int(value)
+}
+
+func safeInt(_ value: Any?, fallback: Int = 0) -> Int {
+    if let number = value as? NSNumber { return safeInt(number.doubleValue, fallback: fallback) }
+    if let text = value as? String {
+        guard let parsed = Double(text) else { return fallback }
+        return safeInt(parsed, fallback: fallback)
+    }
+    return fallback
+}
+
 /// 统一的稳定 JSON 字符串：用于同步 MD5 和冲突比较。
 func canonicalJSONString(_ object: [String: Any]) -> String {
     guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
@@ -316,19 +329,24 @@ struct DownloadHistoryEntry: Codable, Identifiable, Equatable {
 final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
     private let destination: URL
     private let expectedBytes: Int64
+    /// 单文件大小上限：超过后立即取消，避免异常/无限流占满磁盘
+    private let maxBytes: Int64
     private let onProgress: (Double) -> Void
     private let onComplete: (Result<(URL, URLResponse?), Error>) -> Void
     private var lastValue: Double = -1
     private var finished = false
+    private var exceededLimit = false
 
     init(
         destination: URL,
         expectedBytes: Int64,
+        maxBytes: Int64 = 0,
         onProgress: @escaping (Double) -> Void,
         onComplete: @escaping (Result<(URL, URLResponse?), Error>) -> Void
     ) {
         self.destination = destination
         self.expectedBytes = expectedBytes
+        self.maxBytes = maxBytes
         self.onProgress = onProgress
         self.onComplete = onComplete
     }
@@ -341,6 +359,11 @@ final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
         totalBytesExpectedToWrite: Int64
     ) {
         // 很多 CDN 是 chunked 传输、没有 Content-Length，用时长×码率估算总量
+        if maxBytes > 0, totalBytesWritten > maxBytes {
+            exceededLimit = true
+            downloadTask.cancel()
+            return
+        }
         let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedBytes
         guard total > 0 else { return }
         let value = min(max(Double(totalBytesWritten) / Double(total), 0), 0.99)
@@ -352,6 +375,10 @@ final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard !finished else { return }
         finished = true
+        if exceededLimit {
+            onComplete(.failure(AppError.message("下载文件过大，已取消")))
+            return
+        }
         do {
             if FileManager.default.fileExists(atPath: destination.path) {
                 try? FileManager.default.removeItem(at: destination)
@@ -366,11 +393,17 @@ final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, !finished else { return }
         finished = true
-        onComplete(.failure(error))
+        if exceededLimit {
+            onComplete(.failure(AppError.message("下载文件过大，已取消")))
+        } else {
+            onComplete(.failure(error))
+        }
     }
 }
 
-/// 分享文件元数据写入：MP3 使用 ID3v2.3（标题/歌手/专辑/封面/歌词），FLAC 使用 Vorbis Comment + PICTURE。
+/// 分享文件元数据写入：MP3 使用 ID3v2.3（标题/歌手/专辑/封面/歌词），FLAC 使用 Vorbis Comment + PICTURE，
+/// M4A/MP4 使用 iTunes atoms。所有格式都只重建元数据区并分块流式复制音频，
+/// 避免整首音频读入内存，同时尽量保留已有其他元数据（ID3 未知帧 / 非 front 封面图片等）。
 enum AudioMetadataEmbedder {
     static func write(
         source: URL,
@@ -381,17 +414,78 @@ enum AudioMetadataEmbedder {
         coverData: Data?,
         lyrics: String?
     ) throws {
-        let data = try Data(contentsOf: source)
-        let ext = source.pathExtension.lowercased()
-        let result: Data
-        if data.starts(with: Data("fLaC".utf8)) || ext == "flac" {
-            result = try embedFLAC(data, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
-        } else if ext == "m4a" || ext == "mp4" || data.starts(with: Data("ftyp".utf8)) {
-            result = try embedMP4(data, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
-        } else {
-            result = try embedMP3(data, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
+        switch detectFormat(source: source) {
+        case .flac:
+            try embedFLAC(source: source, destination: destination, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
+        case .mp4:
+            try embedMP4(source: source, destination: destination, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
+        case .mp3:
+            try embedMP3(source: source, destination: destination, title: title, artist: artist, album: album, coverData: coverData, lyrics: lyrics)
         }
-        try result.write(to: destination, options: [.atomic])
+    }
+
+    private enum Format { case mp3, flac, mp4 }
+
+    private static func detectFormat(source: URL) -> Format {
+        let ext = source.pathExtension.lowercased()
+        guard let handle = try? FileHandle(forReadingFrom: source) else {
+            if ext == "flac" { return .flac }
+            if ext == "m4a" || ext == "mp4" { return .mp4 }
+            return .mp3
+        }
+        let head = (try? handle.read(upToCount: 12)) ?? Data()
+        try? handle.close()
+        if head.starts(with: Data("fLaC".utf8)) { return .flac }
+        if hasMP4Signature(head) { return .mp4 }
+        if ext == "flac" { return .flac }
+        if ext == "m4a" || ext == "mp4" { return .mp4 }
+        return .mp3
+    }
+
+    /// MP4/M4A 的 `ftyp` box 位于文件偏移 4，不能用 `data.starts(with: "ftyp")` 判断。
+    private static func hasMP4Signature(_ data: Data) -> Bool {
+        guard data.count >= 8 else { return false }
+        let start = data.startIndex
+        return data[start + 4] == 0x66
+            && data[start + 5] == 0x74
+            && data[start + 6] == 0x79
+            && data[start + 7] == 0x70
+    }
+
+    // MARK: - 流式文件工具
+
+    private static func makeOutputFile(at url: URL) throws -> FileHandle {
+        let fm = FileManager.default
+        try? fm.removeItem(at: url)
+        guard fm.createFile(atPath: url.path, contents: nil) else {
+            throw AppError.message("无法创建临时文件")
+        }
+        return try FileHandle(forWritingTo: url)
+    }
+
+    /// 分块复制源文件 [offset, offset+length) 区域，内存占用固定为 1MB 左右
+    private static func copyBytes(from source: URL, offset: UInt64, length: UInt64?, to output: FileHandle) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        try input.seek(toOffset: offset)
+        var remaining = length ?? UInt64.max
+        let chunkSize = 1024 * 1024
+        while remaining > 0 {
+            let want = Int(min(UInt64(chunkSize), remaining))
+            let data = try input.read(upToCount: want) ?? Data()
+            if data.isEmpty { break }
+            try output.write(contentsOf: data)
+            remaining -= UInt64(data.count)
+        }
+    }
+
+    private static func finishOutput(_ output: FileHandle, destination: URL) throws {
+        try output.close()
+    }
+
+    private static func abortOutput(_ output: FileHandle, destination: URL) {
+        try? output.close()
+        try? FileManager.default.removeItem(at: destination)
     }
 
     // MARK: - M4A / MP4
@@ -401,21 +495,74 @@ enum AudioMetadataEmbedder {
         let payload: Data
     }
 
+    private struct TopAtom {
+        let type: Data
+        let offset: UInt64
+        let headerSize: UInt64
+        let size: UInt64
+        var payloadOffset: UInt64 { offset + headerSize }
+        var payloadSize: UInt64 { size - headerSize }
+    }
+
+    private static func scanTopLevelAtoms(_ handle: FileHandle, fileSize: UInt64) throws -> [TopAtom] {
+        var atoms: [TopAtom] = []
+        var offset: UInt64 = 0
+        while offset + 8 <= fileSize {
+            try handle.seek(toOffset: offset)
+            let header = try handle.read(upToCount: 8) ?? Data()
+            guard header.count == 8 else { break }
+            let size32 = be32Value(header, offset: 0)
+            let type = header.subdata(in: 4..<8)
+            var headerSize: UInt64 = 8
+            var atomSize: UInt64
+            if size32 == 1 {
+                let ext = try handle.read(upToCount: 8) ?? Data()
+                guard ext.count == 8 else { throw AppError.message("M4A atom 损坏") }
+                atomSize = be64Value(ext, offset: 0)
+                headerSize = 16
+            } else if size32 == 0 {
+                atomSize = fileSize - offset
+            } else {
+                atomSize = UInt64(size32)
+            }
+            guard atomSize >= headerSize, atomSize <= fileSize - offset else {
+                throw AppError.message("M4A atom 损坏")
+            }
+            atoms.append(TopAtom(type: type, offset: offset, headerSize: headerSize, size: atomSize))
+            offset += atomSize
+        }
+        return atoms
+    }
+
     private static func embedMP4(
-        _ data: Data,
+        source: URL,
+        destination: URL,
         title: String,
         artist: String,
         album: String,
         coverData: Data?,
         lyrics: String?
-    ) throws -> Data {
-        let top = try parseMP4Atoms(data)
+    ) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let fileSize = try input.seekToEnd()
+        let top = try scanTopLevelAtoms(input, fileSize: fileSize)
         let moovType = Data("moov".utf8)
+        let moofType = Data("moof".utf8)
+        guard !top.contains(where: { $0.type == moofType }) else {
+            throw AppError.message("暂不支持分片 MP4 写入元数据")
+        }
         guard let moovIndex = top.firstIndex(where: { $0.type == moovType }) else {
             throw AppError.message("M4A 文件缺少 moov")
         }
         let oldMoov = top[moovIndex]
-        var moovChildren = try parseMP4Atoms(oldMoov.payload)
+        guard oldMoov.payloadSize <= UInt64(Int.max) else { throw AppError.message("M4A atom 过大") }
+        try input.seek(toOffset: oldMoov.payloadOffset)
+        let oldMoovPayload = try input.read(upToCount: Int(oldMoov.payloadSize)) ?? Data()
+        guard oldMoovPayload.count == Int(oldMoov.payloadSize) else {
+            throw AppError.message("M4A moov 读取失败")
+        }
+        var moovChildren = try parseMP4Atoms(oldMoovPayload)
 
         let udtaType = Data("udta".utf8)
         var udtaChildren: [MP4Atom]
@@ -465,20 +612,20 @@ enum AudioMetadataEmbedder {
         ilstItems.removeAll { replacedTypes.contains($0.type) }
 
         if !cleanTitle.isEmpty {
-            ilstItems.append(MP4Atom(type: titleType, payload: mp4DataAtom(type: 1, content: Data(cleanTitle.utf8))))
+            ilstItems.append(MP4Atom(type: titleType, payload: try mp4DataAtom(type: 1, content: Data(cleanTitle.utf8))))
         }
         if !cleanArtist.isEmpty {
-            ilstItems.append(MP4Atom(type: artistType, payload: mp4DataAtom(type: 1, content: Data(cleanArtist.utf8))))
+            ilstItems.append(MP4Atom(type: artistType, payload: try mp4DataAtom(type: 1, content: Data(cleanArtist.utf8))))
         }
         if !cleanAlbum.isEmpty {
-            ilstItems.append(MP4Atom(type: albumType, payload: mp4DataAtom(type: 1, content: Data(cleanAlbum.utf8))))
+            ilstItems.append(MP4Atom(type: albumType, payload: try mp4DataAtom(type: 1, content: Data(cleanAlbum.utf8))))
         }
         if !cleanLyrics.isEmpty {
-            ilstItems.append(MP4Atom(type: lyricsType, payload: mp4DataAtom(type: 1, content: Data(cleanLyrics.utf8))))
+            ilstItems.append(MP4Atom(type: lyricsType, payload: try mp4DataAtom(type: 1, content: Data(cleanLyrics.utf8))))
         }
         if let coverData, !coverData.isEmpty {
             let type: UInt32 = imageMimeType(coverData) == "image/png" ? 14 : 13
-            ilstItems.append(MP4Atom(type: coverType, payload: mp4DataAtom(type: type, content: coverData)))
+            ilstItems.append(MP4Atom(type: coverType, payload: try mp4DataAtom(type: type, content: coverData)))
         }
 
         let ilstPayload = try ilstItems.map { try mp4Atom($0.type, $0.payload) }.reduce(Data(), +)
@@ -505,24 +652,35 @@ enum AudioMetadataEmbedder {
         }
 
         let newMoovPayload = try moovChildren.map { try mp4Atom($0.type, $0.payload) }.reduce(Data(), +)
-        let oldMoovSize = 8 + oldMoov.payload.count
-        let newMoovSize = 8 + newMoovPayload.count
-        let delta = newMoovSize - oldMoovSize
-        let hasMdatAfterMoov = top.indices.contains { $0 > moovIndex && top[$0].type == Data("mdat".utf8) }
-        let finalMoovPayload = hasMdatAfterMoov && delta != 0
-            ? try adjustMP4ChunkOffsets(newMoovPayload, delta: delta)
+        let oldMoovEnd = oldMoov.offset + oldMoov.size
+        let newMoovSize = UInt64(8 + newMoovPayload.count)
+        let delta = Int64(newMoovSize) - Int64(oldMoov.size)
+        // 只有指向旧 moov 之后区域（mdat 在 moov 后）的 chunk 偏移需要整体平移
+        let finalMoovPayload = delta != 0
+            ? try adjustMP4ChunkOffsets(newMoovPayload, delta: delta, oldMoovEnd: oldMoovEnd)
             : newMoovPayload
         let newMoovAtom = try mp4Atom(moovType, finalMoovPayload)
 
-        var output = Data()
-        for (index, atom) in top.enumerated() {
-            if index == moovIndex {
-                output.append(newMoovAtom)
-            } else {
-                output.append(try mp4Atom(atom.type, atom.payload))
+        let output = try makeOutputFile(at: destination)
+        do {
+            for (index, atom) in top.enumerated() {
+                if index == moovIndex {
+                    try output.write(contentsOf: newMoovAtom)
+                } else {
+                    guard atom.payloadSize <= UInt64(UInt32.max) - 8 else {
+                        throw AppError.message("M4A atom 过大")
+                    }
+                    var header = be32(Int(atom.payloadSize + 8))
+                    header.append(atom.type)
+                    try output.write(contentsOf: header)
+                    try copyBytes(from: source, offset: atom.payloadOffset, length: atom.payloadSize, to: output)
+                }
             }
+            try finishOutput(output, destination: destination)
+        } catch {
+            abortOutput(output, destination: destination)
+            throw error
         }
-        return output
     }
 
     private static func parseMP4Atoms(_ data: Data) throws -> [MP4Atom] {
@@ -545,7 +703,8 @@ enum AudioMetadataEmbedder {
             } else {
                 atomSize = Int(size32)
             }
-            guard atomSize >= headerSize, offset + atomSize <= data.count else {
+            // 用减法比较，避免 offset + atomSize 整数溢出
+            guard atomSize >= headerSize, atomSize <= data.count - offset else {
                 throw AppError.message("M4A atom 损坏")
             }
             let payload = data.subdata(in: (offset + headerSize)..<(offset + atomSize))
@@ -563,11 +722,11 @@ enum AudioMetadataEmbedder {
         return data
     }
 
-    private static func mp4DataAtom(type: UInt32, content: Data) -> Data {
+    private static func mp4DataAtom(type: UInt32, content: Data) throws -> Data {
         var payload = be32(Int(type))
         payload.append(Data(count: 4))
         payload.append(content)
-        return (try? mp4Atom(Data("data".utf8), payload)) ?? Data()
+        return try mp4Atom(Data("data".utf8), payload)
     }
 
     private static func mp4HandlerPayload() -> Data {
@@ -578,12 +737,12 @@ enum AudioMetadataEmbedder {
         return data
     }
 
-    private static func adjustMP4ChunkOffsets(_ data: Data, delta: Int) throws -> Data {
+    private static func adjustMP4ChunkOffsets(_ data: Data, delta: Int64, oldMoovEnd: UInt64) throws -> Data {
         let atoms = try parseMP4Atoms(data)
-        return try adjustMP4AtomList(atoms, delta: delta)
+        return try adjustMP4AtomList(atoms, delta: delta, oldMoovEnd: oldMoovEnd)
     }
 
-    private static func adjustMP4AtomList(_ atoms: [MP4Atom], delta: Int) throws -> Data {
+    private static func adjustMP4AtomList(_ atoms: [MP4Atom], delta: Int64, oldMoovEnd: UInt64) throws -> Data {
         let containers: Set<Data> = [
             Data("moov".utf8), Data("trak".utf8), Data("mdia".utf8),
             Data("minf".utf8), Data("stbl".utf8), Data("edts".utf8),
@@ -595,16 +754,16 @@ enum AudioMetadataEmbedder {
         var output = Data()
         for atom in atoms {
             if atom.type == stcoType {
-                output.append(try adjustSTCO(atom.payload, delta: delta))
+                output.append(try adjustSTCO(atom.payload, delta: delta, oldMoovEnd: oldMoovEnd))
             } else if atom.type == co64Type {
-                output.append(try adjustCO64(atom.payload, delta: delta))
+                output.append(try adjustCO64(atom.payload, delta: delta, oldMoovEnd: oldMoovEnd))
             } else if atom.type == metaType, atom.payload.count >= 4 {
                 let children = try parseMP4Atoms(atom.payload.subdata(in: 4..<atom.payload.count))
-                let adjusted = try adjustMP4AtomList(children, delta: delta)
+                let adjusted = try adjustMP4AtomList(children, delta: delta, oldMoovEnd: oldMoovEnd)
                 output.append(try mp4Atom(atom.type, atom.payload.subdata(in: 0..<4) + adjusted))
             } else if containers.contains(atom.type) {
                 let children = try parseMP4Atoms(atom.payload)
-                output.append(try mp4Atom(atom.type, try adjustMP4AtomList(children, delta: delta)))
+                output.append(try mp4Atom(atom.type, try adjustMP4AtomList(children, delta: delta, oldMoovEnd: oldMoovEnd)))
             } else {
                 output.append(try mp4Atom(atom.type, atom.payload))
             }
@@ -612,34 +771,35 @@ enum AudioMetadataEmbedder {
         return output
     }
 
-    private static func adjustSTCO(_ payload: Data, delta: Int) throws -> Data {
+    private static func adjustSTCO(_ payload: Data, delta: Int64, oldMoovEnd: UInt64) throws -> Data {
         guard payload.count >= 8 else { throw AppError.message("M4A stco 损坏") }
         let count = Int(readBE32(payload, offset: 4))
         guard payload.count >= 8 + count * 4 else { throw AppError.message("M4A stco 损坏") }
         var output = payload.subdata(in: 0..<8)
         for index in 0..<count {
-            let offset = Int(readBE32(payload, offset: 8 + index * 4))
-            let newOffset = offset + delta
-            guard newOffset >= 0, newOffset <= Int(UInt32.max) else { throw AppError.message("M4A 偏移调整失败") }
-            output.append(be32(newOffset))
+            let offset = UInt64(readBE32(payload, offset: 8 + index * 4))
+            let newOffset = offset >= oldMoovEnd ? Int64(offset) + delta : Int64(offset)
+            guard newOffset >= 0, newOffset <= Int64(UInt32.max) else { throw AppError.message("M4A 偏移调整失败") }
+            output.append(be32(Int(newOffset)))
         }
         output.append(payload.subdata(in: (8 + count * 4)..<payload.count))
-        return (try? mp4Atom(Data("stco".utf8), output)) ?? Data()
+        return try mp4Atom(Data("stco".utf8), output)
     }
 
-    private static func adjustCO64(_ payload: Data, delta: Int) throws -> Data {
+    private static func adjustCO64(_ payload: Data, delta: Int64, oldMoovEnd: UInt64) throws -> Data {
         guard payload.count >= 8 else { throw AppError.message("M4A co64 损坏") }
         let count = Int(readBE32(payload, offset: 4))
         guard payload.count >= 8 + count * 8 else { throw AppError.message("M4A co64 损坏") }
         var output = payload.subdata(in: 0..<8)
         for index in 0..<count {
             let offset = readBE64(payload, offset: 8 + index * 8)
-            let newOffset = Int64(bitPattern: offset) + Int64(delta)
+            guard offset <= UInt64(Int64.max) else { throw AppError.message("M4A 偏移调整失败") }
+            let newOffset = offset >= oldMoovEnd ? Int64(offset) + delta : Int64(offset)
             guard newOffset >= 0 else { throw AppError.message("M4A 偏移调整失败") }
             output.append(be64(UInt64(newOffset)))
         }
         output.append(payload.subdata(in: (8 + count * 8)..<payload.count))
-        return (try? mp4Atom(Data("co64".utf8), output)) ?? Data()
+        return try mp4Atom(Data("co64".utf8), output)
     }
 
     private static func readBE32(_ data: Data, offset: Int) -> UInt32 {
@@ -647,10 +807,18 @@ enum AudioMetadataEmbedder {
             | (UInt32(data[offset + 2]) << 8) | UInt32(data[offset + 3])
     }
 
+    private static func be32Value(_ data: Data, offset: Int) -> UInt32 {
+        readBE32(data, offset: offset)
+    }
+
     private static func readBE64(_ data: Data, offset: Int) -> UInt64 {
         var value: UInt64 = 0
         for index in 0..<8 { value = (value << 8) | UInt64(data[offset + index]) }
         return value
+    }
+
+    private static func be64Value(_ data: Data, offset: Int) -> UInt64 {
+        readBE64(data, offset: offset)
     }
 
     private static func be64(_ value: UInt64) -> Data {
@@ -661,24 +829,87 @@ enum AudioMetadataEmbedder {
 
     // MARK: - MP3 / ID3v2.3
 
+    /// 保留已有 ID3v2 标签中除目标字段外的帧（v2.3 原样保留；v2.4 转写为 v2.3 帧头）。
+    private static func preserveID3Frames(_ tag: Data, version: Int, flags: UInt8) -> Data {
+        var offset = 0
+        if flags & 0x40 != 0 {
+            guard offset + 4 <= tag.count else { return Data() }
+            if version == 3 {
+                let size = Int(be32Value(tag, offset: offset))
+                offset += 4 + size
+            } else {
+                let size = syncsafeValue(tag.subdata(in: offset..<(offset + 4)))
+                offset += max(4, size)
+            }
+        }
+        guard offset >= 0, offset < tag.count else { return Data() }
+        var output = Data()
+        while offset + 10 <= tag.count {
+            let idBytes = tag.subdata(in: offset..<(offset + 4))
+            if idBytes.allSatisfy({ $0 == 0 }) { break } // padding
+            guard let id = String(data: idBytes, encoding: .ascii), id.count == 4,
+                  idBytes.allSatisfy({ ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x30 && $0 <= 0x39) }) else { break }
+            let size: Int
+            if version == 4 {
+                size = syncsafeValue(tag.subdata(in: (offset + 4)..<(offset + 8)))
+            } else {
+                size = Int(be32Value(tag, offset: offset + 4))
+            }
+            guard size >= 0, offset + 10 + size <= tag.count else { break }
+            let flag0 = tag[offset + 8]
+            let flag1 = tag[offset + 9]
+            let payload = tag.subdata(in: (offset + 10)..<(offset + 10 + size))
+            offset += 10 + size
+            if replacedID3FrameIDs.contains(id) { continue }
+            if version == 3 {
+                var frame = Data(idBytes)
+                frame.append(be32(size))
+                frame.append(Data([flag0, flag1]))
+                frame.append(payload)
+                output.append(frame)
+            } else {
+                // v2.4：带压缩/加密/unsync/数据长度指示等格式标志的帧无法安全转换，跳过
+                if flag1 != 0 { continue }
+                var frame = Data(idBytes)
+                frame.append(be32(size))
+                frame.append(Data([0, 0]))
+                frame.append(payload)
+                output.append(frame)
+            }
+        }
+        return output
+    }
+
+    private static let replacedID3FrameIDs: Set<String> = ["TIT2", "TPE1", "TALB", "APIC", "USLT"]
+
     private static func embedMP3(
-        _ data: Data,
+        source: URL,
+        destination: URL,
         title: String,
         artist: String,
         album: String,
         coverData: Data?,
         lyrics: String?
-    ) throws -> Data {
-        var audio = data
-        if data.count >= 10,
-           data[data.startIndex] == 0x49,
-           data[data.startIndex + 1] == 0x44,
-           data[data.startIndex + 2] == 0x33 {
-            let flags = data[data.startIndex + 5]
-            let size = syncsafeValue(data.subdata(in: (data.startIndex + 6)..<(data.startIndex + 10)))
-            var offset = 10 + size
-            if flags & 0x10 != 0 { offset += 10 }
-            audio = data.subdata(in: min(offset, data.count)..<data.count)
+    ) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let fileSize = try input.seekToEnd()
+        try input.seek(toOffset: 0)
+        let head = try input.read(upToCount: 10) ?? Data()
+        var audioOffset: UInt64 = 0
+        var preservedFrames = Data()
+        if head.count >= 10, head[0] == 0x49, head[1] == 0x44, head[2] == 0x33 {
+            let version = Int(head[3])
+            let flags = head[5]
+            let tagSize = syncsafeValue(head.subdata(in: 6..<10))
+            let hasFooter = version == 4 && (flags & 0x10) != 0
+            let totalTag = 10 + tagSize + (hasFooter ? 10 : 0)
+            audioOffset = UInt64(min(totalTag, Int(fileSize)))
+            let unsync = (flags & 0x80) != 0
+            if (version == 3 || version == 4), !unsync, tagSize > 0 {
+                let tagData = try input.read(upToCount: tagSize) ?? Data()
+                preservedFrames = preserveID3Frames(tagData, version: version, flags: flags)
+            }
         }
 
         var frames = Data()
@@ -708,13 +939,22 @@ enum AudioMetadataEmbedder {
             payload.append(utf16(lyrics))
             frames.append(id3Frame("USLT", payload: payload))
         }
+        frames.append(preservedFrames)
         guard frames.count < 0x10000000 else { throw AppError.message("歌词或封面过大") }
-        var output = Data("ID3".utf8)
-        output.append(Data([0x03, 0x00, 0x00]))
-        output.append(syncsafe(frames.count))
-        output.append(frames)
-        output.append(audio)
-        return output
+        var header = Data("ID3".utf8)
+        header.append(Data([0x03, 0x00, 0x00]))
+        header.append(syncsafe(frames.count))
+
+        let output = try makeOutputFile(at: destination)
+        do {
+            try output.write(contentsOf: header)
+            try output.write(contentsOf: frames)
+            try copyBytes(from: source, offset: audioOffset, length: nil, to: output)
+            try finishOutput(output, destination: destination)
+        } catch {
+            abortOutput(output, destination: destination)
+            throw error
+        }
     }
 
     private static func id3Frame(_ id: String, payload: Data) -> Data {
@@ -751,39 +991,43 @@ enum AudioMetadataEmbedder {
     // MARK: - FLAC
 
     private static func embedFLAC(
-        _ data: Data,
+        source: URL,
+        destination: URL,
         title: String,
         artist: String,
         album: String,
         coverData: Data?,
         lyrics: String?
-    ) throws -> Data {
-        guard data.starts(with: Data("fLaC".utf8)) else {
+    ) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let magic = try input.read(upToCount: 4) ?? Data()
+        guard magic == Data("fLaC".utf8) else {
             throw AppError.message("不是有效的 FLAC 文件")
         }
-        var offset = 4
         var blocks: [(type: UInt8, data: Data)] = []
         var isLast = false
         while !isLast {
-            guard offset + 4 <= data.count else { throw AppError.message("FLAC 元数据损坏") }
-            let header = data[offset]
-            offset += 1
-            let type = header & 0x7F
-            isLast = header & 0x80 != 0
-            let length = (Int(data[offset]) << 16) | (Int(data[offset + 1]) << 8) | Int(data[offset + 2])
-            offset += 3
-            guard length >= 0, offset + length <= data.count else { throw AppError.message("FLAC 元数据损坏") }
-            blocks.append((type, data.subdata(in: offset..<(offset + length))))
-            offset += length
+            let header = try input.read(upToCount: 4) ?? Data()
+            guard header.count == 4 else { throw AppError.message("FLAC 元数据损坏") }
+            let type = header[0] & 0x7F
+            isLast = header[0] & 0x80 != 0
+            let length = (Int(header[1]) << 16) | (Int(header[2]) << 8) | Int(header[3])
+            let payload = try input.read(upToCount: length) ?? Data()
+            guard payload.count == length else { throw AppError.message("FLAC 元数据损坏") }
+            blocks.append((type, payload))
         }
-        let audio = data.subdata(in: offset..<data.count)
+        let audioOffset = try input.offset()
 
-        var comments: [String] = []
-        if let commentBlock = blocks.first(where: { $0.type == 4 })?.data {
-            comments = parseVorbisComments(commentBlock)
+        let originalComment = blocks.first(where: { $0.type == 4 })?.data
+        var comments: [String]? = []
+        var commentBlockInvalid = false
+        if let originalComment {
+            comments = parseVorbisComments(originalComment)
+            if comments == nil { commentBlockInvalid = true }
         }
         let replaced: Set<String> = ["TITLE", "ARTIST", "ALBUM", "LYRICS", "UNSYNCEDLYRICS", "METADATA_BLOCK_PICTURE"]
-        comments = comments.filter { comment in
+        var newComments = (comments ?? []).filter { comment in
             guard let eq = comment.firstIndex(of: "=") else { return true }
             let key = String(comment[..<eq]).uppercased()
             return !replaced.contains(key)
@@ -792,41 +1036,68 @@ enum AudioMetadataEmbedder {
         let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAlbum = album.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanLyrics = lyrics?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !cleanTitle.isEmpty { comments.append("TITLE=\(cleanTitle)") }
-        if !cleanArtist.isEmpty { comments.append("ARTIST=\(cleanArtist)") }
-        if !cleanAlbum.isEmpty { comments.append("ALBUM=\(cleanAlbum)") }
+        if !cleanTitle.isEmpty { newComments.append("TITLE=\(cleanTitle)") }
+        if !cleanArtist.isEmpty { newComments.append("ARTIST=\(cleanArtist)") }
+        if !cleanAlbum.isEmpty { newComments.append("ALBUM=\(cleanAlbum)") }
         if !cleanLyrics.isEmpty {
-            comments.append("LYRICS=\(cleanLyrics)")
-            comments.append("UNSYNCEDLYRICS=\(cleanLyrics)")
+            newComments.append("LYRICS=\(cleanLyrics)")
+            newComments.append("UNSYNCEDLYRICS=\(cleanLyrics)")
         }
-        let commentBlock = makeVorbisComments(comments)
+        let newCommentBlock = makeVorbisComments(newComments)
+        guard newCommentBlock.count <= 0xFFFFFF else {
+            throw AppError.message("歌词或评论过大，无法写入 FLAC")
+        }
 
         var newBlocks: [(type: UInt8, data: Data)] = []
-        for block in blocks where block.type != 4 && (coverData == nil || block.type != 6) {
+        for block in blocks {
+            if block.type == 4 { continue }
+            if block.type == 6 {
+                // 仅替换 front cover（type 3），保留艺术家/封底等其他图片
+                let picType = block.data.count >= 4 ? Int(be32Value(block.data, offset: 0)) : 0
+                if picType == 3 { continue }
+            }
             newBlocks.append(block)
         }
-        newBlocks.append((4, commentBlock))
+        if commentBlockInvalid, let originalComment {
+            // 旧评论块解析失败：原样保留，避免丢失原有评论
+            newBlocks.append((4, originalComment))
+        } else {
+            newBlocks.append((4, newCommentBlock))
+        }
         if let coverData, !coverData.isEmpty {
-            newBlocks.append((6, makeFLACPicture(coverData)))
+            let picture = makeFLACPicture(coverData)
+            guard picture.count <= 0xFFFFFF else {
+                throw AppError.message("封面过大，无法写入 FLAC")
+            }
+            newBlocks.append((6, picture))
         }
 
-        var output = Data("fLaC".utf8)
-        for (index, block) in newBlocks.enumerated() {
-            let lastFlag: UInt8 = index == newBlocks.count - 1 ? 0x80 : 0x00
-            output.append(lastFlag | (block.type & 0x7F))
-            let length = block.data.count
-            output.append(Data([
-                UInt8((length >> 16) & 0xFF),
-                UInt8((length >> 8) & 0xFF),
-                UInt8(length & 0xFF),
-            ]))
-            output.append(block.data)
+        let output = try makeOutputFile(at: destination)
+        do {
+            try output.write(contentsOf: Data("fLaC".utf8))
+            for (index, block) in newBlocks.enumerated() {
+                let length = block.data.count
+                guard length <= 0xFFFFFF else { throw AppError.message("封面或歌词过大，无法写入 FLAC") }
+                let lastFlag: UInt8 = index == newBlocks.count - 1 ? 0x80 : 0x00
+                var header = Data([lastFlag | (block.type & 0x7F)])
+                header.append(Data([
+                    UInt8((length >> 16) & 0xFF),
+                    UInt8((length >> 8) & 0xFF),
+                    UInt8(length & 0xFF),
+                ]))
+                try output.write(contentsOf: header)
+                try output.write(contentsOf: block.data)
+            }
+            try copyBytes(from: source, offset: audioOffset, length: nil, to: output)
+            try finishOutput(output, destination: destination)
+        } catch {
+            abortOutput(output, destination: destination)
+            throw error
         }
-        output.append(audio)
-        return output
     }
 
-    private static func parseVorbisComments(_ data: Data) -> [String] {
+    /// 返回 nil 表示评论块结构损坏（调用方应保留原始块）
+    private static func parseVorbisComments(_ data: Data) -> [String]? {
         var offset = 0
         func readLE32() -> Int? {
             guard offset + 4 <= data.count else { return nil }
@@ -835,12 +1106,12 @@ enum AudioMetadataEmbedder {
             offset += 4
             return value
         }
-        guard let vendorLength = readLE32(), vendorLength >= 0, offset + vendorLength <= data.count else { return [] }
+        guard let vendorLength = readLE32(), vendorLength >= 0, offset + vendorLength <= data.count else { return nil }
         offset += vendorLength
-        guard let count = readLE32(), count >= 0 else { return [] }
+        guard let count = readLE32(), count >= 0, count <= 1_000_000 else { return nil }
         var comments: [String] = []
         for _ in 0..<count {
-            guard let length = readLE32(), length >= 0, offset + length <= data.count else { break }
+            guard let length = readLE32(), length >= 0, offset + length <= data.count else { return nil }
             if let text = String(data: data.subdata(in: offset..<(offset + length)), encoding: .utf8) {
                 comments.append(text)
             }
@@ -908,8 +1179,13 @@ enum AudioMetadataEmbedder {
     }
 }
 
+@MainActor
 final class DownloadManager: ObservableObject {
-    @Published private(set) var records: [DownloadRecord] = []
+    @Published private(set) var records: [DownloadRecord] = [] {
+        didSet { rebuildRecordIndex() }
+    }
+    /// 按 track.id 索引下载记录：列表行判断“已下载/取本地封面”从 O(n) 降为 O(1)
+    private var recordIndex: [String: DownloadRecord] = [:]
     @Published var errorMessage: String?
 
     private let directory: URL
@@ -928,6 +1204,13 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    private func rebuildRecordIndex() {
+        recordIndex.removeAll(keepingCapacity: true)
+        for record in records {
+            recordIndex[record.id] = record
+        }
+    }
+
     private func matches(_ record: DownloadRecord, _ track: MusicTrack) -> Bool {
         record.id == track.id || (record.platform == track.platform && record.songmid == track.songmid)
     }
@@ -936,8 +1219,14 @@ final class DownloadManager: ObservableObject {
         lhs.id == rhs.id || (lhs.platform == rhs.platform && lhs.songmid == rhs.songmid)
     }
 
+    /// O(1) 查找下载记录；id 不命中时退回按平台 + songmid 匹配
+    func record(for track: MusicTrack) -> DownloadRecord? {
+        if let record = recordIndex[track.id] { return record }
+        return records.first { matches($0, track) }
+    }
+
     func isDownloaded(_ track: MusicTrack) -> Bool {
-        records.contains { matches($0, track) }
+        record(for: track) != nil
     }
 
     func isDownloading(_ track: MusicTrack) -> Bool {
@@ -956,7 +1245,7 @@ final class DownloadManager: ObservableObject {
 
     /// 已内嵌元数据的下载文件可直接分享，不复制、不改名。
     func shareURL(for track: MusicTrack) -> URL? {
-        guard let record = records.first(where: { matches($0, track) }),
+        guard let record = record(for: track),
               record.metadataEmbedded == true else { return nil }
         let url = fileURL(record)
         return fileManager.fileExists(atPath: url.path) ? url : nil
@@ -965,13 +1254,18 @@ final class DownloadManager: ObservableObject {
     /// 旧下载记录在首次分享前补写元数据；之后返回原文件即可。
     @MainActor
     func prepareShareURL(for track: MusicTrack, source: SourceManager) async -> URL? {
-        guard var record = records.first(where: { matches($0, track) }) else { return nil }
+        guard var record = record(for: track) else { return nil }
         let sourceURL = fileURL(record)
         guard fileManager.fileExists(atPath: sourceURL.path) else {
             errorMessage = "下载文件不存在，无法分享"
             return nil
         }
+        let waitDeadline = Date().addingTimeInterval(15)
         while embeddingIDs.contains(record.id) {
+            if Date() >= waitDeadline {
+                errorMessage = "元数据写入超时，请稍后重试"
+                return nil
+            }
             try? await Task.sleep(nanoseconds: 50_000_000)
             guard let latest = records.first(where: { $0.id == record.id }) else { return nil }
             record = latest
@@ -994,6 +1288,8 @@ final class DownloadManager: ObservableObject {
         defer { embeddingIDs.remove(record.id) }
         let sourceURL = fileURL(record)
         guard fileManager.fileExists(atPath: sourceURL.path) else { return false }
+        // ADTS AAC 不支持 ID3 元数据，保持原文件直接分享
+        if sourceURL.pathExtension.lowercased() == "aac" { return true }
         var coverData: Data?
         if let coverURL = coverURL(record), let data = try? Data(contentsOf: coverURL) {
             coverData = data
@@ -1016,17 +1312,27 @@ final class DownloadManager: ObservableObject {
         let tempURL = directory.appendingPathComponent(record.fileName + ".metadata.tmp")
         do {
             try? fileManager.removeItem(at: tempURL)
-            try AudioMetadataEmbedder.write(
-                source: sourceURL,
-                destination: tempURL,
-                title: record.name,
-                artist: record.singer,
-                album: record.albumName,
-                coverData: coverData,
-                lyrics: lyrics
-            )
-            try fileManager.removeItem(at: sourceURL)
-            try fileManager.moveItem(at: tempURL, to: sourceURL)
+            let title = record.name
+            let artist = record.singer
+            let album = record.albumName
+            // 写元数据涉及大文件读写，放到后台线程，避免阻塞主线程
+            try await Task.detached(priority: .utility) {
+                try AudioMetadataEmbedder.write(
+                    source: sourceURL,
+                    destination: tempURL,
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    coverData: coverData,
+                    lyrics: lyrics
+                )
+            }.value
+            // 原子替换：失败时保留原文件，避免先删后移导致下载文件丢失
+            if fileManager.fileExists(atPath: sourceURL.path) {
+                _ = try fileManager.replaceItemAt(sourceURL, withItemAt: tempURL)
+            } else {
+                try fileManager.moveItem(at: tempURL, to: sourceURL)
+            }
             return true
         } catch {
             try? fileManager.removeItem(at: tempURL)
@@ -1042,8 +1348,9 @@ final class DownloadManager: ObservableObject {
         isBackfilling = true
         defer { isBackfilling = false }
         for record in records where record.metadataEmbedded != true {
-            guard let index = records.firstIndex(where: { $0.id == record.id }) else { continue }
             let embedded = await embedMetadata(for: record, track: record.musicTrack, source: source)
+            // await 期间记录可能被删除或新下载插入到头部，必须按 id 重新定位
+            guard let index = records.firstIndex(where: { $0.id == record.id }) else { continue }
             records[index].metadataEmbedded = embedded
             if embedded,
                let attributes = try? fileManager.attributesOfItem(atPath: fileURL(record).path),
@@ -1250,10 +1557,12 @@ final class DownloadManager: ObservableObject {
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 60
         let expected = Self.expectedBytes(interval: track.interval, quality: quality)
+        let maxBytes = max(expected * 3, 50 * 1024 * 1024)
         let (finalURL, response) = try await downloadFile(
             request: request,
             to: destination,
             expectedBytes: expected,
+            maxBytes: maxBytes,
             trackID: track.id
         )
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -1266,6 +1575,18 @@ final class DownloadManager: ObservableObject {
         guard size > 100_000 else {
             try? fileManager.removeItem(at: finalURL)
             throw AppError.message("下载内容异常，请稍后重试")
+        }
+
+        // URL 扩展名可能缺失或不准：按文件头修正扩展名，避免 M4A/FLAC 被当成 MP3 写入 ID3
+        var finalFileName = fileName
+        let sniffedExtension = Self.detectAudioExtension(at: finalURL)
+        if let sniffedExtension, sniffedExtension != fileExtension {
+            let renamedName = "\(safeID).\(sniffedExtension)"
+            let renamedURL = directory.appendingPathComponent(renamedName)
+            try? fileManager.removeItem(at: renamedURL)
+            if (try? fileManager.moveItem(at: finalURL, to: renamedURL)) != nil {
+                finalFileName = renamedName
+            }
         }
 
         var coverFileName: String?
@@ -1284,8 +1605,11 @@ final class DownloadManager: ObservableObject {
         }
 
         for old in records where matches(old, track) {
-            try? fileManager.removeItem(at: fileURL(old))
-            if let oldCover = old.coverFileName {
+            // 同名文件就是刚下载的新文件，不能删
+            if old.fileName != finalFileName {
+                try? fileManager.removeItem(at: fileURL(old))
+            }
+            if old.coverFileName != coverFileName, let oldCover = old.coverFileName {
                 try? fileManager.removeItem(at: directory.appendingPathComponent(oldCover))
             }
         }
@@ -1299,7 +1623,7 @@ final class DownloadManager: ObservableObject {
             albumId: track.albumId,
             interval: track.interval,
             quality: quality.rawValue,
-            fileName: fileName,
+            fileName: finalFileName,
             coverFileName: coverFileName,
             fileSize: size,
             downloadedAt: Date(),
@@ -1307,7 +1631,7 @@ final class DownloadManager: ObservableObject {
         )
         record.metadataEmbedded = await embedMetadata(for: record, track: track, source: source)
         if record.metadataEmbedded == true,
-           let attributes = try? fileManager.attributesOfItem(atPath: destination.path),
+           let attributes = try? fileManager.attributesOfItem(atPath: fileURL(record).path),
            let newSize = (attributes[.size] as? NSNumber)?.int64Value {
             record.fileSize = newSize
         }
@@ -1322,6 +1646,7 @@ final class DownloadManager: ObservableObject {
         request: URLRequest,
         to destination: URL,
         expectedBytes: Int64,
+        maxBytes: Int64,
         trackID: String
     ) async throws -> (URL, URLResponse?) {
         try await withCheckedThrowingContinuation { continuation in
@@ -1329,6 +1654,7 @@ final class DownloadManager: ObservableObject {
             let delegate = DownloadProgressDelegate(
                 destination: destination,
                 expectedBytes: expectedBytes,
+                maxBytes: maxBytes,
                 onProgress: { [weak self] value in
                     Task { @MainActor in
                         guard let self, self.currentTrack?.id == trackID else { return }
@@ -1340,8 +1666,11 @@ final class DownloadManager: ObservableObject {
                 },
                 onComplete: { [weak self] result in
                     sessionHolder?.finishTasksAndInvalidate()
-                    self?.activeSession = nil
-                    self?.activeTask = nil
+                    // URLSession delegate 回调在后台队列，activeSession/activeTask 属于主线程状态
+                    Task { @MainActor [weak self] in
+                        self?.activeSession = nil
+                        self?.activeTask = nil
+                    }
                     switch result {
                     case .success(let payload):
                         continuation.resume(returning: payload)
@@ -1486,6 +1815,23 @@ final class DownloadManager: ObservableObject {
         return trimmed.isEmpty ? UUID().uuidString : String(trimmed.prefix(120))
     }
 
+    /// 按文件头识别真实音频格式（下载地址扩展名缺失时用于修正）
+    private static func detectAudioExtension(at url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 12), head.count >= 8 else { return nil }
+        let bytes = [UInt8](head)
+        if bytes[0] == 0x66, bytes[1] == 0x4C, bytes[2] == 0x61, bytes[3] == 0x43 { return "flac" }
+        if bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 { return "mp3" }
+        if bytes[0] == 0xFF, (bytes[1] & 0xE0) == 0xE0 {
+            // MPEG layer bits 为 00 表示 ADTS AAC，其余为 MPEG Audio（MP3）
+            let layer = (bytes[1] >> 1) & 0x03
+            return layer == 0 ? "aac" : "mp3"
+        }
+        if bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 { return "m4a" }
+        return nil
+    }
+
     private static func fileExtension(for url: URL, mimeType: String?) -> String {
         let pathExtension = url.pathExtension.lowercased()
         if ["mp3", "flac", "m4a", "aac"].contains(pathExtension) { return pathExtension }
@@ -1505,23 +1851,30 @@ final class DownloadManager: ObservableObject {
 final class MusicURLCache {
     static let shared = MusicURLCache()
 
-    private var storage: [String: String] = [:]
+    private var storage: [String: (value: String, storedAt: Date)] = [:]
     private var order: [String] = []
     private let limit = 200
+    /// 音源返回的播放地址通常带时效签名，超过 10 分钟视为过期，重新向音源请求
+    private let ttl: TimeInterval = 600
 
     var count: Int { storage.count }
 
     func value(for key: String) -> String? {
-        guard let value = storage[key] else { return nil }
+        guard let entry = storage[key] else { return nil }
+        if Date().timeIntervalSince(entry.storedAt) > ttl {
+            storage.removeValue(forKey: key)
+            order.removeAll { $0 == key }
+            return nil
+        }
         if let index = order.firstIndex(of: key) {
             order.remove(at: index)
             order.append(key)
         }
-        return value
+        return entry.value
     }
 
     func set(_ value: String, for key: String) {
-        storage[key] = value
+        storage[key] = (value, Date())
         if let index = order.firstIndex(of: key) { order.remove(at: index) }
         order.append(key)
         while order.count > limit {
@@ -1572,8 +1925,23 @@ struct SavedTrack: Codable, Identifiable {
         }
     }
 
+    /// payloadJSON 解析结果缓存：列表/歌单页会高频读取 musicTrack，避免每次重复 JSON 反序列化
+    private static let payloadCache: NSCache<NSString, NSDictionary> = {
+        let cache = NSCache<NSString, NSDictionary>()
+        cache.countLimit = 500
+        return cache
+    }()
+
     var payloadDictionary: [String: Any] {
-        (try? JSONSerialization.jsonObject(with: Data(payloadJSON.utf8))) as? [String: Any] ?? [:]
+        let key = payloadJSON as NSString
+        if let cached = Self.payloadCache.object(forKey: key) as? [String: Any] {
+            return cached
+        }
+        let dict = (try? JSONSerialization.jsonObject(with: Data(payloadJSON.utf8))) as? [String: Any] ?? [:]
+        if !dict.isEmpty {
+            Self.payloadCache.setObject(dict as NSDictionary, forKey: key, cost: payloadJSON.utf8.count)
+        }
+        return dict
     }
 
     var musicTrack: MusicTrack {
@@ -1983,7 +2351,8 @@ private enum Gzip {
         return status == Z_STREAM_END ? output : nil
     }
 
-    static func decompress(_ data: Data) -> Data? {
+    /// 解压上限：防止同步服务器返回 gzip 炸弹撑爆内存
+    static func decompress(_ data: Data, maxOutput: Int = 32 * 1024 * 1024) -> Data? {
         guard !data.isEmpty, data.count <= Int(UInt32.max) else { return nil }
         var stream = z_stream()
         var status = inflateInit2_(&stream, 16 + MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
@@ -2002,10 +2371,16 @@ private enum Gzip {
                     status = inflate(&stream, Z_NO_FLUSH)
                     return bufferCount - Int(stream.avail_out)
                 }
-                if written > 0 { output.append(buffer, count: written) }
+                if written > 0 {
+                    output.append(buffer, count: written)
+                    if output.count > maxOutput {
+                        status = Z_DATA_ERROR
+                        break
+                    }
+                }
             } while status == Z_OK
         }
-        return status == Z_STREAM_END ? output : nil
+        return status == Z_STREAM_END && output.count <= maxOutput ? output : nil
     }
 }
 
@@ -2091,12 +2466,22 @@ private final class LXSyncClient {
         components?.percentEncodedQuery = "i=\(encodedClient)&t=\(encodedToken)"
         guard let url = components?.url else { throw LXSyncError.message("同步连接地址无效") }
         let socket = session.webSocketTask(with: url)
+        // 大歌单经 gzip 后可能超过系统默认消息上限（约 1MB）
+        socket.maximumMessageSize = 64 * 1024 * 1024
         socket.resume()
         defer { socket.cancel(with: .normalClosure, reason: nil) }
 
         let deadline = Date().addingTimeInterval(25)
         while !finished && Date() < deadline {
             let message: URLSessionWebSocketTask.Message
+            // receive() 本身没有超时：到期直接 cancel socket，让 receive 立即失败返回
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            let timeoutTask = Task {
+                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                socket.cancel(with: .goingAway, reason: nil)
+            }
+            defer { timeoutTask.cancel() }
             do {
                 message = try await socket.receive()
             } catch {
@@ -2374,7 +2759,8 @@ final class LXSyncManager: ObservableObject {
             pendingConflict = nil
             return
         }
-        let localData = pendingLocalData ?? localListData(store: store)
+        // 冲突弹窗期间本地可能又有改动：覆盖云端时以当前最新本地数据为准
+        let localData = localListData(store: store)
         pendingConflict = nil
         pendingRemoteData = nil
         pendingLocalData = nil
@@ -2511,9 +2897,13 @@ final class LXSyncManager: ObservableObject {
     }
 
     private func applyRemote(_ data: [String: Any], store: PlaylistStore) {
+        // 先校验必需字段：格式不完整时不写入任何本地状态，避免 extras 与歌单半更新
+        guard let userList = data["userList"] as? [[String: Any]] else {
+            DebugLog.write("[SYNC] applyRemote skipped: invalid userList")
+            return
+        }
         saveExtras(data["defaultList"], key: "lx.sync.defaultList")
         saveExtras(data["loveList"], key: "lx.sync.loveList")
-        guard let userList = data["userList"] as? [[String: Any]] else { return }
         var playlists: [UserPlaylist] = []
         var seenIDs = Set<String>()
         var restoredTracks = 0

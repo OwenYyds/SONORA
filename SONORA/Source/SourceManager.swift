@@ -10,6 +10,8 @@ final class SourceManager: ObservableObject {
     private var runtime: LXSourceRuntime?
     private var pendingUpdateAlert: LXSourceUpdateAlert?
     private var isUpdatingSource = false
+    private var updateTask: Task<Void, Never>?
+    private var loadWaiters: [CheckedContinuation<Void, Never>] = []
     private let storageKey = "lxmusic.storedSource"
 
     init() {
@@ -48,6 +50,11 @@ final class SourceManager: ObservableObject {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
+            // 读取前先检查文件大小，避免超大文件一次性读入内存
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+            if let size = values?.fileSize, size > 2_000_000 {
+                throw AppError.message("音源文件过大（超过 2MB）")
+            }
             let data = try Data(contentsOf: url)
             try await install(data: data, suggestedName: url.lastPathComponent)
         } catch {
@@ -65,7 +72,10 @@ final class SourceManager: ObservableObject {
             return
         }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await fetchLimitedData(request, maxBytes: 2_000_000)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 throw AppError.message("音源链接请求失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)）")
             }
@@ -77,6 +87,24 @@ final class SourceManager: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// 边下载边计数，超过上限立即中止，避免大文件/恶意响应占满内存
+    private func fetchLimitedData(_ request: URLRequest, maxBytes: Int) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        if let http = response as? HTTPURLResponse,
+           http.expectedContentLength > Int64(maxBytes) {
+            throw AppError.message("音源文件过大（超过 2MB）")
+        }
+        var data = Data()
+        data.reserveCapacity(min(maxBytes, 256 * 1024))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maxBytes {
+                throw AppError.message("音源文件过大（超过 2MB）")
+            }
+        }
+        return (data, response)
     }
 
     private func install(data: Data, suggestedName: String, remoteURL: String? = nil) async throws {
@@ -130,27 +158,37 @@ final class SourceManager: ObservableObject {
     private func handleUpdateAlert(_ alert: LXSourceUpdateAlert) {
         guard !isUpdatingSource else { return }
         isUpdatingSource = true
-        Task { @MainActor in
+        updateTask?.cancel()
+        updateTask = Task { @MainActor in
             await performScriptUpdate(alert)
             self.isUpdatingSource = false
+            self.updateTask = nil
         }
     }
 
     private func performScriptUpdate(_ alert: LXSourceUpdateAlert) async {
         guard let stored else { return }
+        let sourceID = stored.id
         DebugLog.write("[SOURCE] update alert name=\(stored.name) url=\(alert.updateUrl ?? "-") log=\(alert.log)")
         TipCenter.shared.show("检测到音源更新", symbol: "arrow.triangle.2.circlepath", tint: .blue)
         try? await Task.sleep(nanoseconds: 600_000_000)
+        guard !Task.isCancelled else { return }
         TipCenter.shared.show("音源正在更新", symbol: "arrow.down.circle", tint: .orange)
 
         do {
             let (data, downloadURL) = try await downloadUpdateScript(alert: alert, stored: stored)
+            // 下载期间用户可能移除了音源或导入了新音源，旧更新不能覆盖新状态
+            guard !Task.isCancelled, self.stored?.id == sourceID else {
+                DebugLog.write("[SOURCE] update discarded: source changed")
+                return
+            }
             let suggestedName = downloadURL.lastPathComponent.isEmpty ? "remote.js" : downloadURL.lastPathComponent
             let remoteURL = stored.remoteURL ?? downloadURL.absoluteString
             try await install(data: data, suggestedName: suggestedName, remoteURL: remoteURL)
             TipCenter.shared.show("音源已更新", symbol: "checkmark.circle.fill", tint: .green)
             DebugLog.write("[SOURCE] script updated from \(downloadURL.absoluteString)")
         } catch {
+            guard !Task.isCancelled else { return }
             TipCenter.shared.error("音源更新失败：\(error.localizedDescription)")
             DebugLog.write("[SOURCE] script update failed \(error.localizedDescription)")
         }
@@ -189,14 +227,12 @@ final class SourceManager: ObservableObject {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await fetchLimitedData(request, maxBytes: 2_000_000)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw AppError.message("音源更新请求失败（HTTP \(code)）")
         }
-        guard data.count <= 2_000_000,
-              let text = String(data: data, encoding: .utf8),
-              !text.isEmpty else {
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else {
             throw AppError.message("音源更新内容为空或不是 UTF-8 文本")
         }
         guard Self.looksLikeSourceScript(text) else {
@@ -219,11 +255,20 @@ final class SourceManager: ObservableObject {
     }
 
     func reload() async {
-        guard let stored, !isLoading else { return }
+        // 已有加载进行中：等它结束后再按最新 stored 重新加载，避免导入新音源时 reload 被跳过
+        while isLoading {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                loadWaiters.append(continuation)
+            }
+        }
+        guard let stored else { return }
         let sourceID = stored.id
         isLoading = true
         defer {
             isLoading = false
+            let waiters = loadWaiters
+            loadWaiters.removeAll()
+            waiters.forEach { $0.resume() }
             consumePendingUpdateAlert()
         }
         errorMessage = nil
@@ -255,6 +300,10 @@ final class SourceManager: ObservableObject {
     }
 
     func remove() {
+        updateTask?.cancel()
+        updateTask = nil
+        isUpdatingSource = false
+        pendingUpdateAlert = nil
         if let stored {
             ScriptStore.delete(named: stored.fileName)
         }
@@ -270,6 +319,9 @@ final class SourceManager: ObservableObject {
     func musicURL(for track: MusicTrack, quality: AudioQuality) async throws -> String {
         guard let runtime, let info, let stored else {
             throw AppError.message("请先在「音源」页导入 LX 音源")
+        }
+        guard runtime.isUsable else {
+            throw AppError.message("音源无响应，请在「音源」页重新加载音源")
         }
         guard info.sources[track.platform.rawValue] != nil else {
             throw AppError.message("当前音源不支持 \(track.platform.title)")
@@ -303,6 +355,9 @@ final class SourceManager: ObservableObject {
     func lyric(for track: MusicTrack) async throws -> [String: Any] {
         guard let runtime, let info, let stored else {
             throw AppError.message("请先在「音源」页导入 LX 音源")
+        }
+        guard runtime.isUsable else {
+            throw AppError.message("音源无响应，请在「音源」页重新加载音源")
         }
         guard let capability = info.sources[track.platform.rawValue] else {
             throw AppError.message("当前音源不支持 \(track.platform.title)")

@@ -172,6 +172,8 @@ struct PlayerView: View {
     /// 全屏切换动画期间暂停歌词/背景的高频刷新，避免 120Hz 设备上抢帧
     @State private var isLyricsTransitioning = false
     @State private var fullscreenTransitionToken = UUID()
+    /// 播放页展开/收起转场代次：快速开关时丢弃过期延迟任务
+    @State private var pageTransitionToken = UUID()
     @Environment(\.colorScheme) private var colorScheme
 
     /// 播放页显示的歌曲：正在播放优先，其次上次播放（占位状态）
@@ -263,6 +265,8 @@ struct PlayerView: View {
         .animation(.easeInOut(duration: 0.22), value: coordinator.transientMessage)
         .statusBarHidden(false)
         .onChange(of: isPresented) { _, presented in
+            let token = UUID()
+            pageTransitionToken = token
             if presented {
                 dragOffset = 0
                 isLyricsFullscreen = false
@@ -271,7 +275,7 @@ struct PlayerView: View {
                 liveLyricsVisible = false
                 Task {
                     try? await Task.sleep(nanoseconds: 360_000_000)
-                    guard isPresented else { return }
+                    guard pageTransitionToken == token, isPresented else { return }
                     isPageTransitioning = false
                     liveLyricsVisible = lyrics.hasLyrics
                 }
@@ -283,7 +287,7 @@ struct PlayerView: View {
                 // 收起动画结束后复位下拉位移
                 Task {
                     try? await Task.sleep(nanoseconds: 520_000_000)
-                    guard !isPresented else { return }
+                    guard pageTransitionToken == token, !isPresented else { return }
                     dragOffset = 0
                     isPageTransitioning = false
                 }
@@ -301,20 +305,34 @@ struct PlayerView: View {
             }
             // 同一首歌重复打开播放页：沿用已加载的封面与歌词，避免闪白
             guard loadedTrackID != track.id else { return }
+            // 切歌后立即清掉上一首的歌词与已加载标记，避免标题已变但旧歌词仍显示，
+            // 也避免快速切回同一首歌时因 loadedTrackID 命中而跳过加载。
+            lyrics.clear()
+            showLyrics = false
+            liveLyricsVisible = false
+            backgroundImage = nil
+            blurredBackground = nil
+            loadedTrackID = ""
             // 预加载：切歌后稍等片刻（让播放先起来），提前把封面 / 模糊背景 / 歌词准备好，
             // 这样用户点开播放页时不再现下载封面、现解析歌词
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard displayTrack?.id == track.id else { return }
-            loadedTrackID = track.id
-            backgroundImage = nil
-            backgroundImage = await CoverService.shared.image(for: track)
-            guard displayTrack?.id == track.id else { return }
-            blurredBackground = await Self.makeBlurredBackground(from: backgroundImage)
-            guard displayTrack?.id == track.id else { return }
+            do {
+                try await Task.sleep(nanoseconds: 250_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, displayTrack?.id == track.id else { return }
+            let image = await CoverService.shared.image(for: track)
+            guard !Task.isCancelled, displayTrack?.id == track.id else { return }
+            backgroundImage = image
+            let blurred = await Self.makeBlurredBackground(from: image)
+            guard !Task.isCancelled, displayTrack?.id == track.id else { return }
+            blurredBackground = blurred
 
             // 歌词在后台加载/解析，不阻塞播放与播放页转场
             await lyrics.load(track: track, source: sources)
-            guard displayTrack?.id == track.id else { return }
+            guard !Task.isCancelled, displayTrack?.id == track.id else { return }
+            // 全部加载完成后再标记已加载，避免中途取消后回到该曲目时被误判为已加载
+            loadedTrackID = track.id
             showLyrics = lyrics.hasLyrics
             if isPresented, !isPageTransitioning, lyrics.hasLyrics {
                 liveLyricsVisible = true
@@ -505,8 +523,8 @@ struct PlayerView: View {
                     }
                     Color.clear.frame(height: 8)
 
-                    ForEach(coordinator.queue.indices, id: \.self) { index in
-                        queueRow(index)
+                    ForEach(Array(coordinator.queue.enumerated()), id: \.offset) { index, track in
+                        queueRow(index: index, track: track)
                     }
                 }
                 .padding(.bottom, 8)
@@ -540,8 +558,7 @@ struct PlayerView: View {
         .accessibilityLabel(title)
     }
 
-    private func queueRow(_ index: Int) -> some View {
-        let track = coordinator.queue[index]
+    private func queueRow(index: Int, track: MusicTrack) -> some View {
         return HStack(spacing: 12) {
             TrackCover(track: track, size: 44, cornerRadius: 4)
             VStack(alignment: .leading, spacing: 2) {
@@ -865,7 +882,8 @@ final class VolumeController: ObservableObject {
     static let shared = VolumeController()
 
     @Published private(set) var volume: Float = 0.5
-    private let volumeView = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 20, height: 20))
+    /// 必须真正加入视图层级，内部 slider 才能控制系统音量
+    let volumeView = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 20, height: 20))
     private var observer: NSKeyValueObservation?
 
     private init() {
@@ -916,7 +934,7 @@ struct VolumeSlider: View {
                         controller.set(Float(progress))
                     }
             )
-            .background(VolumeViewHost(view: VolumeController.shared))
+            .background(VolumeViewHost(controller: VolumeController.shared))
         }
         .frame(height: 24)
     }
@@ -924,11 +942,17 @@ struct VolumeSlider: View {
 
 /// 把 MPVolumeView 放进视图层级，保证内部 slider 能真正控制系统音量
 private struct VolumeViewHost: UIViewRepresentable {
-    let view: VolumeController
+    let controller: VolumeController
 
     func makeUIView(context: Context) -> UIView {
-        let container = UIView(frame: .zero)
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         container.isUserInteractionEnabled = false
+        container.clipsToBounds = true
+        let volumeView = controller.volumeView
+        volumeView.alpha = 0.01
+        volumeView.frame = container.bounds
+        volumeView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(volumeView)
         return container
     }
 
@@ -968,9 +992,20 @@ private extension PlayerView {
 final class CoverImageStore {
     static let shared = CoverImageStore()
     private let cache = NSCache<NSURL, UIImage>()
+    private let localCache = NSCache<NSString, UIImage>()
+    private var inflight: [URL: Task<UIImage?, Never>] = [:]
 
     private init() {
+        // 同时限制张数和像素总大小，避免长列表浏览后封面常驻内存
         cache.countLimit = 200
+        cache.totalCostLimit = 96 * 1024 * 1024
+        localCache.countLimit = 200
+        localCache.totalCostLimit = 96 * 1024 * 1024
+    }
+
+    private func cost(of image: UIImage) -> Int {
+        guard let cgImage = image.cgImage else { return 1 }
+        return max(1, cgImage.bytesPerRow * cgImage.height)
     }
 
     func cached(_ url: URL) -> UIImage? {
@@ -978,30 +1013,50 @@ final class CoverImageStore {
     }
 
     func store(_ image: UIImage, for url: URL) {
-        cache.setObject(image, forKey: url as NSURL)
+        cache.setObject(image, forKey: url as NSURL, cost: cost(of: image))
     }
 
-    private var localCache: [String: UIImage] = [:]
-
-    func localImage(at path: String) -> UIImage? {
-        if let cached = localCache[path] { return cached }
-        guard let image = UIImage(contentsOfFile: path) else { return nil }
-        localCache[path] = image
+    /// 本地封面异步读取 + 解码，避免列表滚动时在 body 里同步读盘
+    func loadLocal(at path: String) async -> UIImage? {
+        let key = path as NSString
+        if let cached = localCache.object(forKey: key) { return cached }
+        let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let raw = UIImage(contentsOfFile: path) else { return nil }
+            return raw.preparingForDisplay() ?? raw
+        }.value
+        if let image {
+            localCache.setObject(image, forKey: key, cost: cost(of: image))
+        }
         return image
     }
 
     func load(_ url: URL) async -> UIImage? {
         if let cached = cached(url) { return cached }
+        // 同一张封面被列表/迷你播放器/播放页同时请求时合并为一次下载
+        if let task = inflight[url] { return await task.value }
+        let task = Task { [weak self] in
+            await self?.fetch(url) ?? nil
+        }
+        inflight[url] = task
+        let image = await task.value
+        inflight.removeValue(forKey: url)
+        return image
+    }
+
+    private func fetch(_ url: URL) async -> UIImage? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         // 部分平台的封面需要 Referer / UA 才允许访问
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let image = UIImage(data: data) else {
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let raw = UIImage(data: data) else {
             DebugLog.write("[COVER] load failed \(url.host ?? "-")\(url.path)")
             return nil
         }
+        // 后台解码位图，避免首次显示时在主线程解码
+        let image = await raw.byPreparingForDisplay() ?? raw
         store(image, for: url)
         return image
     }
@@ -1021,12 +1076,7 @@ struct TrackCover: View {
 
     var body: some View {
         Group {
-            if let local = track.localCoverURL,
-               let image = CoverImageStore.shared.localImage(at: local.path) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else if let image = resolvedImage {
+            if let image = resolvedImage {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -1041,6 +1091,14 @@ struct TrackCover: View {
             loadedImage = nil
             fetchedURL = nil
 
+            // 本地下载封面：异步读盘解码，命中内存缓存时瞬时出图
+            if let local = track.localCoverURL {
+                if let image = await CoverImageStore.shared.loadLocal(at: local.path) {
+                    guard !Task.isCancelled else { return }
+                    loadedImage = image
+                }
+                return
+            }
             if let url = displayURL {
                 if let cached = CoverImageStore.shared.cached(url) {
                     loadedImage = cached

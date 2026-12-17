@@ -104,7 +104,7 @@ struct SearchService {
             let singer = stringValue(item["ARTIST"]).replacingOccurrences(of: "&", with: "、")
             let albumName = stringValue(item["ALBUM"])
             let albumId = stringValue(item["ALBUMID"])
-            let seconds = Int(doubleValue(item["DURATION"]))
+            let seconds = safeInt(item["DURATION"])
             let interval = Self.formatTime(seconds)
             let quality = Self.parseKWQuality(stringValue(item["N_MINFO"]))
             let payload: [String: Any] = [
@@ -196,7 +196,7 @@ struct SearchService {
             let singer = singers.isEmpty ? stringValue(item["SingerName"]) : singers.joined(separator: "、")
             let albumName = stringValue(item["AlbumName"])
             let albumId = stringValue(item["AlbumID"])
-            let seconds = Int(doubleValue(item["Duration"]))
+            let seconds = safeInt(item["Duration"])
             let interval = Self.formatTime(seconds)
             let hash = stringValue(item["FileHash"]).uppercased()
             let quality = Self.parseKGQuality(item)
@@ -308,11 +308,11 @@ struct SearchService {
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        // QQ 接口偶发限流：空结果时稍等重试一次
+        // QQ 接口偶发限流：空结果时稍等重试一次（取消要能向上传播）
         var list: [[String: Any]] = []
         for attempt in 0..<2 {
             if attempt > 0 {
-                try? await Task.sleep(nanoseconds: 800_000_000)
+                try await Task.sleep(nanoseconds: 800_000_000)
             }
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -401,7 +401,7 @@ struct SearchService {
             let albumName = stringValue(album["name"])
             let albumId = stringValue(album["id"])
             let duration = doubleValue(item["duration"]) / 1000
-            let interval = Self.formatTime(Int(duration))
+            let interval = Self.formatTime(safeInt(duration))
             let imageText = stringValue(album["picUrl"])
             let types = qualityTypes(sizes: [("128k", 1), ("320k", 1), ("flac", 1)])
             return makeTrack(
@@ -551,15 +551,20 @@ final class CoverService {
     static let shared = CoverService()
 
     private var cache: [String: URL] = [:]
-    private var failed: Set<String> = []
+    /// 失败负缓存带时间戳，避免一次瞬时失败导致整会话不再尝试
+    private var failed: [String: Date] = [:]
+    private var coverTasks: [String: Task<URL?, Never>] = [:]
     private let imageCache = NSCache<NSString, UIImage>()
     private let session: URLSession
+    private let failureTTL: TimeInterval = 60
 
     private init() {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 10
         configuration.timeoutIntervalForResource = 15
         session = URLSession(configuration: configuration)
+        imageCache.countLimit = 150
+        imageCache.totalCostLimit = 64 * 1024 * 1024
     }
 
     func clearCache() {
@@ -568,12 +573,23 @@ final class CoverService {
         imageCache.removeAllObjects()
     }
 
+    private func cost(of image: UIImage) -> Int {
+        guard let cgImage = image.cgImage else { return 1 }
+        return max(1, cgImage.bytesPerRow * cgImage.height)
+    }
+
     func image(for track: MusicTrack) async -> UIImage? {
         let key = track.id as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
-        if let local = track.localCoverURL, let image = UIImage(contentsOfFile: local.path) {
-            imageCache.setObject(image, forKey: key)
-            return image
+        if let local = track.localCoverURL {
+            let loaded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let raw = UIImage(contentsOfFile: local.path) else { return nil }
+                return raw.preparingForDisplay() ?? raw
+            }.value
+            if let image = loaded {
+                imageCache.setObject(image, forKey: key, cost: cost(of: image))
+                return image
+            }
         }
         let sourceURL: URL?
         if let imageURL = track.imageURL {
@@ -587,7 +603,7 @@ final class CoverService {
               let raw = UIImage(data: data) else { return nil }
         // 在后台把位图解码好，避免播放页首次绘制封面时在主线程解码
         let image = await raw.byPreparingForDisplay() ?? raw
-        imageCache.setObject(image, forKey: key)
+        imageCache.setObject(image, forKey: key, cost: cost(of: image))
         return image
     }
 
@@ -597,7 +613,19 @@ final class CoverService {
             return track.imageURL
         }
         if let cached = cache[track.id] { return cached }
-        if failed.contains(track.id) { return nil }
+        if let failedAt = failed[track.id], Date().timeIntervalSince(failedAt) < failureTTL { return nil }
+        // 同一首歌的并发封面请求合并为一次网络请求
+        if let task = coverTasks[track.id] { return await task.value }
+        let task = Task { [weak self] in
+            await self?.fetchCoverURL(for: track) ?? nil
+        }
+        coverTasks[track.id] = task
+        let url = await task.value
+        coverTasks.removeValue(forKey: track.id)
+        return url
+    }
+
+    private func fetchCoverURL(for track: MusicTrack) async -> URL? {
         var components = URLComponents(string: "http://artistpicserver.kuwo.cn/pic.web")
         components?.queryItems = [
             URLQueryItem(name: "corp", value: "kuwo"),
@@ -611,18 +639,22 @@ final class CoverService {
             let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let text = String(data: data, encoding: .utf8) else {
-                failed.insert(track.id)
+                failed[track.id] = Date()
                 return nil
             }
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard value.hasPrefix("http"), let imageURL = URL(string: value) else {
-                failed.insert(track.id)
+                failed[track.id] = Date()
                 return nil
             }
+            failed.removeValue(forKey: track.id)
             cache[track.id] = imageURL
             return imageURL
+        } catch is CancellationError {
+            // 取消不是真实失败，不写入负缓存
+            return nil
         } catch {
-            failed.insert(track.id)
+            failed[track.id] = Date()
             return nil
         }
     }
@@ -1055,15 +1087,6 @@ extension SearchService {
         return await artistHotSongs(artist: artist, limit: limit)
     }
 
-    /// 聚合：在所有支持歌手搜索的平台中找完全匹配的歌手，取优先级最高平台的热门歌曲
-    func artistHotSongsAll(keyword: String, limit: Int = 30) async -> [MusicTrack]? {
-        let key = Self.normalizeForMatch(keyword)
-        guard !key.isEmpty else { return nil }
-        let artists = await searchArtistsAll(keyword: keyword, page: 1, limit: 5, displayLimit: 10)
-        guard let artist = artists.first(where: { Self.normalizeForMatch($0.name) == key }) else { return nil }
-        return await artistHotSongs(artist: artist, limit: limit)
-    }
-
     private func artistHotSongs(artist: ArtistResult, limit: Int) async -> [MusicTrack]? {
         let songs: [MusicTrack]
         switch artist.platform {
@@ -1106,7 +1129,7 @@ extension SearchService {
             let albumName = stringValue(album["name"])
             let albumId = stringValue(album["id"])
             let duration = doubleValue(item["dt"]) / 1000
-            let interval = Self.formatTime(Int(duration))
+            let interval = Self.formatTime(safeInt(duration))
             let imageText = stringValue(album["picUrl"])
             let types = qualityTypes(sizes: [
                 ("128k", item["l"] == nil ? 0 : 1),
@@ -1159,7 +1182,7 @@ extension SearchService {
             let singer = stringValue(item["artist"]).replacingOccurrences(of: "&", with: "、")
             let albumName = stringValue(item["album"])
             let albumId = stringValue(item["albumid"])
-            let seconds = Int(doubleValue(item["duration"]))
+            let seconds = safeInt(item["duration"])
             let interval = Self.formatTime(seconds)
             let hasLossless = (item["hasLossless"] as? Bool) ?? (intValue(item["hasLossless"]) == 1)
             let types = qualityTypes(sizes: [
@@ -1420,218 +1443,35 @@ extension SearchService {
     }
 }
 
-// MARK: - 聚合搜索（全平台一次搜索）
+// MARK: - 匹配辅助
 
 extension SearchService {
-    /// 平台排序权重：相同音质时网易云、QQ 优先
-    static func platformPriority(_ platform: MusicPlatform) -> Int {
-        switch platform {
-        case .wy: return 0
-        case .tx: return 1
-        case .kg: return 2
-        case .kw: return 3
-        case .mg: return 4
-        }
-    }
-
-    /// 一次搜索全部平台，按“音质 > 平台优先级 > 相关性”排序并去重。
-    func searchAll(keyword: String, page: Int, limit: Int = 10, displayLimit: Int = 10) async -> [MusicTrack] {
-        let platforms = MusicPlatform.searchable
-        var merged: [MusicTrack] = []
-
-        await withTaskGroup(of: [MusicTrack].self) { group in
-            for platform in platforms {
-                group.addTask { [self] in
-                    (try? await search(platform: platform, keyword: keyword, page: page, limit: limit)) ?? []
-                }
-            }
-            for await tracks in group {
-                merged.append(contentsOf: tracks)
-            }
-        }
-
-        let scored = merged.compactMap { track -> (MusicTrack, Int, Int)? in
-            let relevance = Self.relevance(track: track, keyword: keyword)
-            guard relevance > 0 else { return nil }
-            let quality = track.qualityOptions.map(\.rank).max() ?? 0
-            return (track, quality, relevance)
-        }
-
-        // 同一首歌只保留一个版本：优先网易云 / QQ 音乐，其次音质更高者
-        var best: [String: (track: MusicTrack, quality: Int, relevance: Int)] = [:]
-        for item in scored {
-            let key = Self.dedupeKey(item.0)
-            if let existing = best[key] {
-                let newPriority = Self.platformPriority(item.0.platform)
-                let oldPriority = Self.platformPriority(existing.track.platform)
-                if newPriority < oldPriority || (newPriority == oldPriority && item.1 > existing.quality) {
-                    best[key] = (item.0, item.1, item.2)
-                }
-            } else {
-                best[key] = (item.0, item.1, item.2)
-            }
-        }
-
-        let result = best.values.sorted { lhs, rhs in
-            // 展示顺序：音质优先，其次相关性
-            if lhs.quality != rhs.quality { return lhs.quality > rhs.quality }
-            if lhs.relevance != rhs.relevance { return lhs.relevance > rhs.relevance }
-            return lhs.track.name < rhs.track.name
-        }.map(\.track)
-
-        let page1 = Array(result.prefix(displayLimit))
-        DebugLog.write("[SEARCH] all platforms merged=\(merged.count) kept=\(result.count) page=\(page1.count) platforms=\(page1.map(\.platform.rawValue).joined(separator: ","))")
-        return page1
-    }
-
-    /// 一次搜索全部平台的歌单
-    func searchPlaylistsAll(keyword: String, page: Int, limit: Int = 10, displayLimit: Int = 10) async -> [PlaylistResult] {
-        let platforms: [MusicPlatform] = [.wy, .tx, .kg, .kw]
-        var merged: [PlaylistResult] = []
-        await withTaskGroup(of: [PlaylistResult].self) { group in
-            for platform in platforms {
-                group.addTask { [self] in
-                    (try? await searchPlaylists(platform: platform, keyword: keyword, page: page, limit: limit)) ?? []
-                }
-            }
-            for await items in group { merged.append(contentsOf: items) }
-        }
-        let normalized = Self.normalizeForMatch(keyword)
-        var seen = Set<String>()
-        return merged
-            .filter { $0.name.isEmpty == false }
-            .sorted { lhs, rhs in
-                let lp = Self.platformPriority(lhs.platform)
-                let rp = Self.platformPriority(rhs.platform)
-                let lMatch = Self.normalizeForMatch(lhs.name).contains(normalized) ? 1 : 0
-                let rMatch = Self.normalizeForMatch(rhs.name).contains(normalized) ? 1 : 0
-                if lMatch != rMatch { return lMatch > rMatch }
-                if lp != rp { return lp < rp }
-                return lhs.trackCount > rhs.trackCount
-            }
-            .filter { item in
-                let key = Self.normalizeForMatch(item.name)
-                if seen.contains(key) { return false }
-                seen.insert(key)
-                return true
-            }
-    }
-
-    /// 一次搜索全部平台的歌手
-    func searchArtistsAll(keyword: String, page: Int, limit: Int = 10, displayLimit: Int = 10) async -> [ArtistResult] {
-        let platforms: [MusicPlatform] = [.wy, .kg, .kw]
-        var merged: [ArtistResult] = []
-        await withTaskGroup(of: [ArtistResult].self) { group in
-            for platform in platforms {
-                group.addTask { [self] in
-                    (try? await searchArtists(platform: platform, keyword: keyword, page: page, limit: limit)) ?? []
-                }
-            }
-            for await items in group { merged.append(contentsOf: items) }
-        }
-        let normalized = Self.normalizeForMatch(keyword)
-        var seen = Set<String>()
-        return merged
-            .sorted { lhs, rhs in
-                let lName = Self.normalizeForMatch(lhs.name)
-                let rName = Self.normalizeForMatch(rhs.name)
-                let lScore = Self.nameRelevance(lName, keyword: normalized)
-                let rScore = Self.nameRelevance(rName, keyword: normalized)
-                if lScore != rScore { return lScore > rScore }
-                let lp = Self.platformPriority(lhs.platform)
-                let rp = Self.platformPriority(rhs.platform)
-                if lp != rp { return lp < rp }
-                return lhs.songCount > rhs.songCount
-            }
-            .filter { item in
-                let key = Self.normalizeForMatch(item.name)
-                if seen.contains(key) { return false }
-                seen.insert(key)
-                return true
-            }
-            .prefix(displayLimit)
-            .map { $0 }
-    }
-
-    /// 名称相关性：完全一致 > 前缀 > 包含 > 其它
-    private static func nameRelevance(_ name: String, keyword: String) -> Int {
-        if name == keyword { return 3 }
-        if name.hasPrefix(keyword) { return 2 }
-        if name.contains(keyword) { return 1 }
-        return 0
-    }
-
     static func normalizeForMatch(_ text: String) -> String {
         let allowed = CharacterSet.alphanumerics
         return String(text.lowercased().unicodeScalars.filter { allowed.contains($0) })
-    }
-
-    /// 关键词按空格拆词，每个词都必须命中歌名/歌手/专辑之一
-    private static func relevance(track: MusicTrack, keyword: String) -> Int {
-        let tokens = keyword.split(whereSeparator: { $0 == " " || $0 == "\u{3000}" })
-            .map { normalizeForMatch(String($0)) }
-            .filter { !$0.isEmpty }
-        guard !tokens.isEmpty else { return 1 }
-
-        let name = normalizeForMatch(track.name)
-        let singer = normalizeForMatch(track.singer)
-        let album = normalizeForMatch(track.albumName)
-
-        var nameHits = 0
-        var singerHits = 0
-        for token in tokens {
-            if name.contains(token) { nameHits += 1 }
-            else if singer.contains(token) { singerHits += 1 }
-            else if album.contains(token) { /* 专辑命中不加分，但不算失配 */ }
-            else { return 0 }
-        }
-        // 歌手命中权重更高：避免“歌名里堆关键词”的翻唱/伴奏排在原曲前面
-        var score = nameHits * 40 + singerHits * 60
-        if tokens.contains(name) { score += 100 }
-        return score
-    }
-
-    private static func dedupeKey(_ track: MusicTrack) -> String {
-        let name = normalizeForMatch(track.name)
-        let singer = normalizeForMatch(track.singer)
-        return "\(name)|\(singer)"
     }
 }
 
 // MARK: - Search suggestions
 
 extension SearchService {
-    /// 输入预测：指定平台优先走平台补全接口，失败时退回该平台搜索结果；
-    /// platform == nil 表示聚合搜索，合并 QQ 音乐 / 网易云的补全结果。
-    func suggestions(platform: MusicPlatform?, keyword: String, limit: Int = 10) async -> [SearchSuggestion] {
+    /// 输入预测：优先走平台补全接口，失败时退回该平台搜索结果。
+    func suggestions(platform: MusicPlatform, keyword: String, limit: Int = 10) async -> [SearchSuggestion] {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
-        if let platform {
-            let remote: [SearchSuggestion]
-            switch platform {
-            case .tx:
-                remote = await txSuggestions(keyword: trimmed, limit: limit)
-            case .wy:
-                remote = await wySuggestions(keyword: trimmed, limit: limit)
-            case .kw, .kg, .mg:
-                remote = []
-            }
-            if !remote.isEmpty { return dedupeSuggestions(remote, limit: limit) }
-            return await fallbackSuggestions(platform: platform, keyword: trimmed, limit: limit)
+        let remote: [SearchSuggestion]
+        switch platform {
+        case .tx:
+            remote = await txSuggestions(keyword: trimmed, limit: limit)
+        case .wy:
+            remote = await wySuggestions(keyword: trimmed, limit: limit)
+        case .kw, .kg, .mg:
+            remote = []
         }
-
-        async let txTask = txSuggestions(keyword: trimmed, limit: limit)
-        async let wyTask = wySuggestions(keyword: trimmed, limit: limit)
-        let (txItems, wyItems) = await (txTask, wyTask)
-        var merged = txItems + wyItems
-        if merged.isEmpty {
-            async let kwTask = fallbackSuggestions(platform: .kw, keyword: trimmed, limit: limit)
-            async let kgTask = fallbackSuggestions(platform: .kg, keyword: trimmed, limit: limit)
-            let (kwItems, kgItems) = await (kwTask, kgTask)
-            merged = kwItems + kgItems
-        }
-        return dedupeSuggestions(merged, limit: limit)
+        if Task.isCancelled { return [] }
+        if !remote.isEmpty { return dedupeSuggestions(remote, limit: limit) }
+        return await fallbackSuggestions(platform: platform, keyword: trimmed, limit: limit)
     }
 
     private func txSuggestions(keyword: String, limit: Int) async -> [SearchSuggestion] {
@@ -1672,6 +1512,8 @@ extension SearchService {
                 result.append(SearchSuggestion(text: text, query: query, kind: .song))
             }
             return addingArtistAll(result, limit: limit)
+        } catch is CancellationError {
+            return []
         } catch {
             return []
         }
@@ -1719,6 +1561,8 @@ extension SearchService {
                 suggestions.append(SearchSuggestion(text: text, query: query, kind: .song))
             }
             return addingArtistAll(suggestions, limit: limit)
+        } catch is CancellationError {
+            return []
         } catch {
             return []
         }
@@ -1728,6 +1572,7 @@ extension SearchService {
         async let artistsTask = try? await searchArtists(platform: platform, keyword: keyword, page: 1, limit: 5)
         async let songsTask = try? await search(platform: platform, keyword: keyword, page: 1, limit: 6)
         let (artists, songs) = await (artistsTask ?? [], songsTask ?? [])
+        guard !Task.isCancelled else { return [] }
         var result: [SearchSuggestion] = []
 
         for artist in artists {
@@ -1747,10 +1592,15 @@ extension SearchService {
     }
 
     private func addingArtistAll(_ items: [SearchSuggestion], limit: Int) -> [SearchSuggestion] {
-        var result = items
-        let artists = items.filter { $0.kind == .artist }.prefix(2)
-        for artist in artists {
-            result.append(SearchSuggestion(text: "\(artist.text)全部歌曲", query: artist.query, kind: .keyword))
+        // “全部歌曲”紧跟对应歌手插入，避免追加到末尾后被 limit 截掉
+        var result: [SearchSuggestion] = []
+        var artistCount = 0
+        for item in items {
+            result.append(item)
+            if item.kind == .artist, artistCount < 2 {
+                artistCount += 1
+                result.append(SearchSuggestion(text: "\(item.text)全部歌曲", query: item.query, kind: .keyword))
+            }
         }
         return dedupeSuggestions(result, limit: limit)
     }

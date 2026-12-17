@@ -16,6 +16,8 @@ struct LXSourceUpdateAlert {
 /// 只暴露官方 preload 需要的网络、加密、定时器桥；不向脚本暴露文件/进程能力。
 final class LXSourceRuntime: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.owen.lxmusic.source", qos: .userInitiated)
+    /// 超时/探活独立于 JS 队列：即使脚本同步死循环阻塞 JS 队列，watchdog 仍能触发
+    private let watchdogQueue = DispatchQueue(label: "com.owen.lxmusic.source.watchdog", qos: .userInitiated)
     private let stored: StoredSource
     private let scriptText: String
     private let setupKey = "lx-" + UUID().uuidString
@@ -24,12 +26,19 @@ final class LXSourceRuntime: @unchecked Sendable {
 
     private var context: JSContext?
     private var initInfo: LXSourceInfo?
+
+    /// 以下状态由 JS 队列与 watchdog 队列共同访问，统一用 stateLock 保护
+    private let stateLock = NSLock()
+    private var isDead = false
     private var loadContinuation: CheckedContinuation<LXSourceInfo, Error>?
     private var loadTimeout: DispatchWorkItem?
     private var pendingRequests: [String: CheckedContinuation<String, Error>] = [:]
     private var pendingPayloadRequests: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var requestTimeouts: [String: DispatchWorkItem] = [:]
     private var urlTasks: [String: URLSessionDataTask] = [:]
+    /// 探活代次：超时后向 JS 队列投递一个空任务，若迟迟不执行说明 JS 队列被同步代码卡死
+    private var probeGeneration = 0
+    private var probeCompletedGeneration = 0
 
     init(
         stored: StoredSource,
@@ -49,33 +58,88 @@ final class LXSourceRuntime: @unchecked Sendable {
 
     deinit {
         loadTimeout?.cancel()
-        if let continuation = loadContinuation {
-            loadContinuation = nil
-            continuation.resume(throwing: AppError.message("音源已释放"))
-        }
-        pendingRequests.values.forEach { $0.resume(throwing: AppError.message("音源已释放")) }
-        pendingPayloadRequests.values.forEach { $0.resume(throwing: AppError.message("音源已释放")) }
-        requestTimeouts.values.forEach { $0.cancel() }
-        urlTasks.values.forEach { $0.cancel() }
+        stateLock.lock()
+        let load = loadContinuation
+        loadContinuation = nil
+        let requests = pendingRequests
+        let payloads = pendingPayloadRequests
+        let timeouts = requestTimeouts
+        let tasks = urlTasks
+        pendingRequests.removeAll()
+        pendingPayloadRequests.removeAll()
+        requestTimeouts.removeAll()
+        urlTasks.removeAll()
+        stateLock.unlock()
+        load?.resume(throwing: AppError.message("音源已释放"))
+        requests.values.forEach { $0.resume(throwing: AppError.message("音源已释放")) }
+        payloads.values.forEach { $0.resume(throwing: AppError.message("音源已释放")) }
+        timeouts.values.forEach { $0.cancel() }
+        tasks.values.forEach { $0.cancel() }
+        session.invalidateAndCancel()
+    }
+
+    /// 供 SourceManager 判断运行时是否仍可用（脚本阻塞被隔离后应重新加载音源）
+    var isUsable: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !isDead
     }
 
     // MARK: - Public
 
     func load() async throws -> LXSourceInfo {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: AppError.message("音源已释放"))
+                    return
+                }
                 if let info = self.initInfo {
                     continuation.resume(returning: info)
                     return
                 }
-                guard self.loadContinuation == nil else {
+                self.stateLock.lock()
+                let dead = self.isDead
+                let busy = self.loadContinuation != nil
+                if !dead && !busy {
+                    self.loadContinuation = continuation
+                }
+                self.stateLock.unlock()
+                if dead {
+                    continuation.resume(throwing: AppError.message("音源无响应，请重新加载音源"))
+                    return
+                }
+                if busy {
                     continuation.resume(throwing: AppError.message("音源正在加载中"))
                     return
                 }
-                self.loadContinuation = continuation
+                // 先布防超时再执行脚本：脚本顶层同步死循环也能被独立 watchdog 打断等待
+                self.armLoadTimeout(seconds: 20)
                 self.setupContext()
             }
         }
+    }
+
+    private func armLoadTimeout(seconds: Double) {
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.failLoad("音源初始化超时（20 秒）", markDead: true)
+        }
+        stateLock.lock()
+        loadTimeout?.cancel()
+        loadTimeout = timeout
+        stateLock.unlock()
+        watchdogQueue.asyncAfter(deadline: .now() + seconds, execute: timeout)
+    }
+
+    /// 在 JS 队列上布防请求超时；实际计时由独立 watchdog 队列执行
+    private func scheduleRequestTimeout(requestKey: String, seconds: Double, isPayload: Bool) {
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.timeoutRequest(requestKey, isPayload: isPayload)
+        }
+        stateLock.lock()
+        requestTimeouts[requestKey] = timeout
+        stateLock.unlock()
+        watchdogQueue.asyncAfter(deadline: .now() + seconds, execute: timeout)
     }
 
     func musicURL(source: String, musicInfo: [String: Any], quality: String) async throws -> String {
@@ -83,6 +147,10 @@ final class LXSourceRuntime: @unchecked Sendable {
             queue.async { [weak self] in
                 guard let self else {
                     continuation.resume(throwing: AppError.message("音源已释放"))
+                    return
+                }
+                guard self.isUsable else {
+                    continuation.resume(throwing: AppError.message("音源无响应，请重新加载音源"))
                     return
                 }
                 guard self.initInfo != nil, self.context != nil else {
@@ -94,16 +162,10 @@ final class LXSourceRuntime: @unchecked Sendable {
                     return
                 }
                 let requestKey = UUID().uuidString
+                self.stateLock.lock()
                 self.pendingRequests[requestKey] = continuation
-                let timeout = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let pending = self.pendingRequests.removeValue(forKey: requestKey) {
-                        pending.resume(throwing: AppError.message("音源请求超时"))
-                    }
-                    self.requestTimeouts.removeValue(forKey: requestKey)?.cancel()
-                }
-                self.requestTimeouts[requestKey] = timeout
-                self.queue.asyncAfter(deadline: .now() + 30, execute: timeout)
+                self.stateLock.unlock()
+                self.scheduleRequestTimeout(requestKey: requestKey, seconds: 30, isPayload: false)
                 let data: [String: Any] = [
                     "requestKey": requestKey,
                     "data": [
@@ -128,6 +190,10 @@ final class LXSourceRuntime: @unchecked Sendable {
                     continuation.resume(throwing: AppError.message("音源已释放"))
                     return
                 }
+                guard self.isUsable else {
+                    continuation.resume(throwing: AppError.message("音源无响应，请重新加载音源"))
+                    return
+                }
                 guard self.initInfo != nil, self.context != nil else {
                     continuation.resume(throwing: AppError.message("音源尚未加载完成"))
                     return
@@ -137,16 +203,10 @@ final class LXSourceRuntime: @unchecked Sendable {
                     return
                 }
                 let requestKey = UUID().uuidString
+                self.stateLock.lock()
                 self.pendingPayloadRequests[requestKey] = continuation
-                let timeout = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let pending = self.pendingPayloadRequests.removeValue(forKey: requestKey) {
-                        pending.resume(throwing: AppError.message("歌词请求超时"))
-                    }
-                    self.requestTimeouts.removeValue(forKey: requestKey)?.cancel()
-                }
-                self.requestTimeouts[requestKey] = timeout
-                self.queue.asyncAfter(deadline: .now() + 20, execute: timeout)
+                self.stateLock.unlock()
+                self.scheduleRequestTimeout(requestKey: requestKey, seconds: 20, isPayload: true)
                 let data: [String: Any] = [
                     "requestKey": requestKey,
                     "data": [
@@ -160,6 +220,66 @@ final class LXSourceRuntime: @unchecked Sendable {
                 self.callJS(action: "request", object: data)
             }
         }
+    }
+
+    /// 请求超时：立即让调用方失败；同时向 JS 队列投递探活任务，
+    /// 若 1.5 秒内未执行说明脚本同步阻塞了 JS 队列，则隔离整个运行时。
+    private func timeoutRequest(_ requestKey: String, isPayload: Bool) {
+        stateLock.lock()
+        let timeout = requestTimeouts.removeValue(forKey: requestKey)
+        let payloadContinuation: CheckedContinuation<[String: Any], Error>? = isPayload
+            ? pendingPayloadRequests.removeValue(forKey: requestKey)
+            : nil
+        let urlContinuation: CheckedContinuation<String, Error>? = isPayload
+            ? nil
+            : pendingRequests.removeValue(forKey: requestKey)
+        probeGeneration += 1
+        let generation = probeGeneration
+        stateLock.unlock()
+        timeout?.cancel()
+        payloadContinuation?.resume(throwing: AppError.message("歌词请求超时"))
+        urlContinuation?.resume(throwing: AppError.message("音源请求超时"))
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            if generation > self.probeCompletedGeneration {
+                self.probeCompletedGeneration = generation
+            }
+            self.stateLock.unlock()
+        }
+        watchdogQueue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let blocked = self.probeCompletedGeneration < generation && !self.isDead
+            self.stateLock.unlock()
+            if blocked {
+                self.quarantine()
+            }
+        }
+    }
+
+    /// 脚本同步阻塞导致 JS 队列不可用：废弃当前运行时，让所有等待方立即失败
+    private func quarantine() {
+        stateLock.lock()
+        if isDead {
+            stateLock.unlock()
+            return
+        }
+        isDead = true
+        let requests = pendingRequests
+        let payloads = pendingPayloadRequests
+        let timeouts = requestTimeouts
+        let tasks = urlTasks
+        pendingRequests.removeAll()
+        pendingPayloadRequests.removeAll()
+        requestTimeouts.removeAll()
+        urlTasks.removeAll()
+        stateLock.unlock()
+        timeouts.values.forEach { $0.cancel() }
+        tasks.values.forEach { $0.cancel() }
+        requests.values.forEach { $0.resume(throwing: AppError.message("音源无响应，请重新加载音源")) }
+        payloads.values.forEach { $0.resume(throwing: AppError.message("音源无响应，请重新加载音源")) }
     }
 
     // MARK: - Setup
@@ -192,19 +312,37 @@ final class LXSourceRuntime: @unchecked Sendable {
             failLoad(exception.toString() ?? "音源脚本执行失败")
             return
         }
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.failLoad("音源初始化超时（20 秒）")
-        }
-        loadTimeout = timeout
-        queue.asyncAfter(deadline: .now() + 20, execute: timeout)
     }
 
-    private func failLoad(_ message: String) {
-        loadTimeout?.cancel()
+    private func failLoad(_ message: String, markDead: Bool = false) {
+        stateLock.lock()
+        let timeout = loadTimeout
         loadTimeout = nil
-        if let continuation = loadContinuation {
-            loadContinuation = nil
-            continuation.resume(throwing: AppError.message(message))
+        let continuation = loadContinuation
+        loadContinuation = nil
+        if markDead { isDead = true }
+        var requests: [String: CheckedContinuation<String, Error>] = [:]
+        var payloads: [String: CheckedContinuation<[String: Any], Error>] = [:]
+        var timeouts: [String: DispatchWorkItem] = [:]
+        var tasks: [String: URLSessionDataTask] = [:]
+        if markDead {
+            requests = pendingRequests
+            payloads = pendingPayloadRequests
+            timeouts = requestTimeouts
+            tasks = urlTasks
+            pendingRequests.removeAll()
+            pendingPayloadRequests.removeAll()
+            requestTimeouts.removeAll()
+            urlTasks.removeAll()
+        }
+        stateLock.unlock()
+        timeout?.cancel()
+        continuation?.resume(throwing: AppError.message(message))
+        if markDead {
+            timeouts.values.forEach { $0.cancel() }
+            tasks.values.forEach { $0.cancel() }
+            requests.values.forEach { $0.resume(throwing: AppError.message("音源无响应，请重新加载音源")) }
+            payloads.values.forEach { $0.resume(throwing: AppError.message("音源无响应，请重新加载音源")) }
         }
     }
 
@@ -271,7 +409,10 @@ final class LXSourceRuntime: @unchecked Sendable {
             handleScriptResponse(data)
         case "cancelRequest":
             if let data = data as? [String: Any], let requestKey = data["requestKey"] as? String {
-                urlTasks.removeValue(forKey: requestKey)?.cancel()
+                stateLock.lock()
+                let task = urlTasks.removeValue(forKey: requestKey)
+                stateLock.unlock()
+                task?.cancel()
             }
         case "showUpdateAlert":
             guard let data = data as? [String: Any] else { return }
@@ -312,19 +453,26 @@ final class LXSourceRuntime: @unchecked Sendable {
             sources: sources
         )
         initInfo = result
-        loadTimeout?.cancel()
+        stateLock.lock()
+        let timeout = loadTimeout
         loadTimeout = nil
-        if let continuation = loadContinuation {
-            loadContinuation = nil
-            continuation.resume(returning: result)
-        }
+        let continuation = loadContinuation
+        loadContinuation = nil
+        stateLock.unlock()
+        timeout?.cancel()
+        continuation?.resume(returning: result)
     }
 
     private func handleScriptResponse(_ data: [String: Any]) {
         guard let requestKey = data["requestKey"] as? String else { return }
-        requestTimeouts.removeValue(forKey: requestKey)?.cancel()
+        stateLock.lock()
+        let timeout = requestTimeouts.removeValue(forKey: requestKey)
+        let payloadContinuation = pendingPayloadRequests.removeValue(forKey: requestKey)
+        let urlContinuation = payloadContinuation == nil ? pendingRequests.removeValue(forKey: requestKey) : nil
+        stateLock.unlock()
+        timeout?.cancel()
 
-        if let payloadContinuation = pendingPayloadRequests.removeValue(forKey: requestKey) {
+        if let payloadContinuation {
             let status = (data["status"] as? Bool) ?? false
             guard status else {
                 let message = (data["errorMessage"] as? String) ?? "音源返回失败"
@@ -340,7 +488,7 @@ final class LXSourceRuntime: @unchecked Sendable {
             return
         }
 
-        guard let continuation = pendingRequests.removeValue(forKey: requestKey) else { return }
+        guard let continuation = urlContinuation else { return }
         let status = (data["status"] as? Bool) ?? false
         guard status else {
             let message = (data["errorMessage"] as? String) ?? "音源返回失败"
@@ -401,7 +549,9 @@ final class LXSourceRuntime: @unchecked Sendable {
         let task = session.dataTask(with: request) { [weak self] body, response, error in
             guard let self else { return }
             self.queue.async {
+                self.stateLock.lock()
                 self.urlTasks.removeValue(forKey: requestKey)
+                self.stateLock.unlock()
                 if let error {
                     self.finishRequest(requestKey, error: error.localizedDescription, response: nil)
                     return
@@ -427,7 +577,9 @@ final class LXSourceRuntime: @unchecked Sendable {
                 ])
             }
         }
+        stateLock.lock()
         urlTasks[requestKey] = task
+        stateLock.unlock()
         task.resume()
     }
 

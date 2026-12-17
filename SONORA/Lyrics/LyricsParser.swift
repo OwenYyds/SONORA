@@ -41,47 +41,49 @@ enum LyricsParser {
         let romanization = (romanization ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let validDuration = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
 
+        // 先过滤无效时间，避免某个来源解析出一堆坏行后把后面有效的来源也挡住
+        func validLines(_ input: [RawLine]) -> [RawLine] {
+            input.compactMap { raw in
+                guard raw.start.isFinite, raw.start >= 0 else { return nil }
+                var copy = raw
+                if let end = copy.end, !end.isFinite || end <= copy.start {
+                    copy.end = nil
+                }
+                return copy
+            }
+        }
+
         var rawLines: [RawLine] = []
         var source = "lrc"
 
         if !wordLyric.isEmpty {
             if isYRC(wordLyric) {
-                rawLines = parseYRC(wordLyric)
+                rawLines = validLines(parseYRC(wordLyric))
                 source = "yrc"
-            } else if wordLyric.contains("<") {
-                rawLines = parseEnhancedLRC(wordLyric)
+            } else if containsWordTimeTags(wordLyric) {
+                rawLines = validLines(parseEnhancedLRC(wordLyric))
+                source = "word-lrc"
+            } else {
+                rawLines = validLines(parseLRC(wordLyric))
                 source = "word-lrc"
             }
         }
 
         if rawLines.isEmpty, !lyric.isEmpty {
             if lyric.contains("<tt") || lyric.contains("<p") && lyric.contains("begin=") {
-                rawLines = parseTTML(lyric)
+                rawLines = validLines(parseTTML(lyric))
                 source = "ttml"
-            } else if lyric.contains("<") {
-                rawLines = parseEnhancedLRC(lyric)
+            } else if containsWordTimeTags(lyric) {
+                rawLines = validLines(parseEnhancedLRC(lyric))
                 source = "word-lrc"
             } else {
-                rawLines = parseLRC(lyric)
+                rawLines = validLines(parseLRC(lyric))
                 source = "lrc"
             }
         }
 
-        if rawLines.isEmpty, !wordLyric.isEmpty {
-            rawLines = wordLyric.contains("<") ? parseEnhancedLRC(wordLyric) : parseLRC(wordLyric)
-            source = "word-lrc"
-        }
-
         guard !rawLines.isEmpty else { return nil }
 
-        rawLines = rawLines.compactMap { raw in
-            guard raw.start.isFinite, raw.start >= 0 else { return nil }
-            var copy = raw
-            if let end = copy.end, !end.isFinite || end <= copy.start {
-                copy.end = nil
-            }
-            return copy
-        }
         rawLines.sort { $0.start < $1.start }
         rawLines = rawLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -180,8 +182,26 @@ enum LyricsParser {
 
     // MARK: - LRC
 
+    // 逐行解析高频使用，正则只编译一次
+    private static let offsetRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"\[offset\s*:\s*([+-]?\d+)\]"#, options: [.caseInsensitive])
+    private static let wordTimeTagRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"#)
+    private static let wordTagRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"<(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)>([^<]*)"#)
+    private static let yrcHeaderRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"(?m)^\s*\[\d+,\d+\]"#)
+    private static let yrcWordRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"<(\d+),(\d+)(?:,[^>]*)?>([^<]*)"#)
+    private static let htmlTagRegex: NSRegularExpression? = try? NSRegularExpression(pattern: #"<[^>]*>"#)
+
+    /// LRC 的 `[offset:±ms]`：正值表示歌词整体延后，单位毫秒；限制在 ±10 分钟内避免异常数据。
+    private static func parseOffsetSeconds(_ text: String) -> Double {
+        guard let regex = offsetRegex else { return 0 }
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              let ms = Double(ns.substring(with: match.range(at: 1))) else { return 0 }
+        return min(max(ms / 1000, -600), 600)
+    }
+
     private static func parseLRC(_ text: String) -> [RawLine] {
         let normalized = normalizeNewlines(text)
+        let offset = parseOffsetSeconds(normalized)
         var result: [RawLine] = []
 
         for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -205,7 +225,7 @@ enum LyricsParser {
             let content = stripTags(String(rest)).trimmingCharacters(in: .whitespaces)
             guard !content.isEmpty else { continue }
             for time in times {
-                result.append(RawLine(start: time, end: nil, text: content, words: [], translation: nil))
+                result.append(RawLine(start: max(0, time + offset), end: nil, text: content, words: [], translation: nil))
             }
         }
         return result
@@ -215,6 +235,7 @@ enum LyricsParser {
 
     private static func parseEnhancedLRC(_ text: String) -> [RawLine] {
         let normalized = normalizeNewlines(text)
+        let offset = parseOffsetSeconds(normalized)
         var result: [RawLine] = []
 
         for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -233,7 +254,16 @@ enum LyricsParser {
             guard let lineStart = lineTimes.first else { continue }
 
             let body = String(rest)
-            let words = parseWordTags(body, lineStart: lineStart)
+            let rawWords = parseWordTags(body, lineStart: lineStart)
+            let words = offset == 0 ? rawWords : rawWords.map { word in
+                LyricWord(
+                    text: word.text,
+                    start: max(0, word.start + offset),
+                    end: max(0, word.end + offset),
+                    isEstimated: word.isEstimated,
+                    ruby: word.ruby
+                )
+            }
             let content = words.isEmpty ? stripTags(body).trimmingCharacters(in: .whitespaces) : words.map(\.text).joined()
             guard !content.isEmpty else { continue }
 
@@ -242,16 +272,23 @@ enum LyricsParser {
                 if !lineWords.isEmpty, time != lineStart {
                     // 一行多个时间标签时，把逐字时间整体平移到该行起点。
                     let delta = time - lineStart
-                    lineWords = lineWords.map { LyricWord(text: $0.text, start: $0.start + delta, end: $0.end + delta) }
+                    lineWords = lineWords.map { LyricWord(text: $0.text, start: max(0, $0.start + delta), end: max(0, $0.end + delta)) }
                 }
-                result.append(RawLine(start: time, end: nil, text: content, words: lineWords, translation: nil))
+                result.append(RawLine(start: max(0, time + offset), end: nil, text: content, words: lineWords, translation: nil))
             }
         }
         return result
     }
 
+    /// 只有真正的时间标签（`<mm:ss.xx>`）才按增强 LRC 解析，普通文本里的 `<...>` 不能当词标签
+    private static func containsWordTimeTags(_ text: String) -> Bool {
+        guard let regex = wordTimeTagRegex else { return false }
+        let ns = text as NSString
+        return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
     private static func parseWordTags(_ body: String, lineStart: Double) -> [LyricWord] {
-        guard let regex = try? NSRegularExpression(pattern: "<([^>]+)>([^<]*)") else { return [] }
+        guard let regex = wordTagRegex else { return [] }
         let ns = body as NSString
         let matches = regex.matches(in: body, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return [] }
@@ -279,7 +316,7 @@ enum LyricsParser {
     // MARK: - YRC
 
     private static func isYRC(_ text: String) -> Bool {
-        guard let regex = try? NSRegularExpression(pattern: #"(?m)^\s*\[\d+,\d+\]"#) else { return false }
+        guard let regex = yrcHeaderRegex else { return false }
         let ns = text as NSString
         return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
     }
@@ -316,7 +353,7 @@ enum LyricsParser {
     }
 
     private static func parseYRCWords(_ body: String) -> [LyricWord] {
-        guard let regex = try? NSRegularExpression(pattern: #"<(\d+),(\d+)(?:,[^>]*)?>([^<]*)"#) else { return [] }
+        guard let regex = yrcWordRegex else { return [] }
         let ns = body as NSString
         let matches = regex.matches(in: body, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return [] }
@@ -362,6 +399,8 @@ enum LyricsParser {
 
         struct RubyContainer {
             let isBackground: Bool
+            let start: Double?
+            let end: Double?
             var base: String = ""
             var tags: [LyricRuby] = []
         }
@@ -371,10 +410,15 @@ enum LyricsParser {
             let end: Double?
             let isDuet: Bool
             var directText: String = ""
+            /// 按文档顺序记录直接文本与各 span 文本，避免丢掉 span 之间的空格/标点
+            var contentParts: [String] = []
             var words: [LyricWord] = []
             var translations: [(language: String, text: String)] = []
             var romanizations: [(language: String, text: String)] = []
             var backgroundText: String = ""
+            var backgroundParts: [String] = []
+            var backgroundStart: Double? = nil
+            var backgroundEnd: Double? = nil
             var backgroundWords: [LyricWord] = []
             var backgroundTranslations: [(language: String, text: String)] = []
             var backgroundRomanizations: [(language: String, text: String)] = []
@@ -388,6 +432,10 @@ enum LyricsParser {
         private var lastPersonAgentID: String?
         private var lastPersonIsDuet = false
 
+        private func localName(_ name: String) -> String {
+            (name.split(separator: ":").last.map(String.init) ?? name).lowercased()
+        }
+
         func parser(
             _ parser: XMLParser,
             didStartElement elementName: String,
@@ -395,8 +443,9 @@ enum LyricsParser {
             qualifiedName qName: String?,
             attributes attributeDict: [String: String] = [:]
         ) {
-            let name = elementName.lowercased()
-            if name == "agent" || name.hasSuffix(":agent") {
+            // 兼容带命名空间前缀的 TTML（`tt:p` / `tt:span` / `tt:br`）
+            let name = localName(elementName)
+            if name == "agent" {
                 let id = attributeDict["xml:id"] ?? attributeDict["id"] ?? ""
                 let type = (attributeDict["type"] ?? "").lowercased()
                 if !id.isEmpty { agentTypes[id] = type }
@@ -412,14 +461,20 @@ enum LyricsParser {
                 spanStack.removeAll()
                 rubyContainer = nil
             } else if name == "span", paragraph != nil {
-                let start = timeValue(attributeDict["begin"])
-                let end = timeValue(attributeDict["end"])
+                let start = timeValue(attributeDict["begin"]) ?? timeValue(attributeDict["start"])
+                let end = timeValue(attributeDict["end"]) ?? timeValue(attributeDict["dur"]).flatMap { dur in
+                    start.map { $0 + dur }
+                }
                 let role = attributeDict["ttm:role"] ?? attributeDict["role"] ?? ""
                 let rubyAttr = attributeDict["tts:ruby"] ?? attributeDict["ruby"]
                 let language = attributeDict["xml:lang"] ?? attributeDict["lang"]
 
                 if rubyAttr == "container" {
-                    rubyContainer = RubyContainer(isBackground: spanStack.contains(where: { $0.isBackground }))
+                    rubyContainer = RubyContainer(
+                        isBackground: spanStack.contains(where: { $0.isBackground }),
+                        start: start,
+                        end: end
+                    )
                     spanStack.append(Span(
                         start: start,
                         end: end,
@@ -443,6 +498,14 @@ enum LyricsParser {
                 }
                 let lowerRole = role.lowercased()
                 let isBackground = lowerRole.contains("x-bg") || lowerRole == "bg"
+                if isBackground {
+                    // 记录 x-bg 自身的起止时间，背景高亮按背景片段而不是整行计时
+                    if paragraph?.backgroundStart == nil { paragraph?.backgroundStart = start }
+                    if let end {
+                        let currentEnd = paragraph?.backgroundEnd ?? end
+                        paragraph?.backgroundEnd = max(currentEnd, end)
+                    }
+                }
                 spanStack.append(Span(
                     start: start,
                     end: end,
@@ -454,6 +517,7 @@ enum LyricsParser {
             } else if name == "br", paragraph != nil {
                 if spanStack.isEmpty {
                     paragraph?.directText += " "
+                    paragraph?.contentParts.append(" ")
                 } else {
                     spanStack[spanStack.count - 1].text += " "
                 }
@@ -464,6 +528,7 @@ enum LyricsParser {
             guard paragraph != nil else { return }
             if spanStack.isEmpty {
                 paragraph?.directText += string
+                paragraph?.contentParts.append(string)
             } else {
                 spanStack[spanStack.count - 1].text += string
             }
@@ -475,26 +540,30 @@ enum LyricsParser {
             namespaceURI: String?,
             qualifiedName qName: String?
         ) {
-            let name = elementName.lowercased()
+            let name = localName(elementName)
             if name == "span", !spanStack.isEmpty, paragraph != nil {
                 let span = spanStack.removeLast()
                 if rubyContainer != nil {
                     if span.role == "ruby-container" {
                         let container = rubyContainer
                         rubyContainer = nil
-                        let base = (container?.base ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rawBase = container?.base ?? ""
+                        let base = rawBase.trimmingCharacters(in: .whitespacesAndNewlines)
                         let tags = container?.tags ?? []
                         guard !base.isEmpty else { return }
-                        let start = tags.map(\.start).min() ?? paragraph?.start ?? 0
-                        let end = tags.map(\.end).max() ?? paragraph?.end ?? start
-                        let word = LyricWord(text: base, start: start, end: end, ruby: tags)
-                        appendWord(word, toBackground: container?.isBackground ?? false)
+                        let start = container?.start ?? tags.map(\.start).min() ?? paragraph?.start ?? 0
+                        let end = container?.end ?? tags.map(\.end).max() ?? paragraph?.end ?? start
+                        let word = LyricWord(text: base, start: start, end: max(start, end), ruby: tags)
+                        appendWord(word, rawText: rawBase, toBackground: container?.isBackground ?? false)
                     } else if span.rubyKind == "base" {
                         rubyContainer?.base += span.text
                     } else if span.rubyKind == "text" {
                         let text = span.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !text.isEmpty, let start = span.start, let end = span.end {
-                            rubyContainer?.tags.append(LyricRuby(text: text, start: start, end: end))
+                        if !text.isEmpty {
+                            // Ruby 文本缺省时间时继承容器/段落时间，避免整段注音被丢弃
+                            let start = span.start ?? rubyContainer?.start ?? paragraph?.start ?? 0
+                            let end = span.end ?? rubyContainer?.end ?? paragraph?.end ?? (start + 0.5)
+                            rubyContainer?.tags.append(LyricRuby(text: text, start: start, end: max(start, end)))
                         }
                     }
                     return
@@ -518,19 +587,21 @@ enum LyricsParser {
                     }
                 } else if span.isBackground {
                     paragraph?.backgroundText += span.text
+                    paragraph?.backgroundParts.append(span.text)
                 } else {
                     let start = span.start ?? paragraph?.start ?? 0
                     let end = span.end ?? start
                     let word = LyricWord(text: content, start: start, end: end)
-                    appendWord(word, toBackground: inBackground)
+                    appendWord(word, rawText: span.text, toBackground: inBackground)
                 }
                 return
             }
 
             if name == "p", let p = paragraph {
-                let content = p.words.isEmpty
+                let joinedContent = p.contentParts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                let content = joinedContent.isEmpty
                     ? p.directText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    : p.words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                    : joinedContent
                 guard !content.isEmpty else {
                     paragraph = nil
                     spanStack.removeAll()
@@ -543,16 +614,14 @@ enum LyricsParser {
                 let romanization = bestRomanization(p.romanizations)
 
                 var background: RawBackground?
-                let backgroundContent: String
-                if !p.backgroundWords.isEmpty {
-                    backgroundContent = p.backgroundWords.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-                } else {
-                    backgroundContent = p.backgroundText.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
+                let joinedBackground = p.backgroundParts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                let backgroundContent = joinedBackground.isEmpty
+                    ? p.backgroundText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : joinedBackground
                 if !backgroundContent.isEmpty {
                     background = RawBackground(
-                        start: p.start ?? p.backgroundWords.first?.start ?? start,
-                        end: p.end ?? p.backgroundWords.last?.end ?? (end ?? start),
+                        start: p.backgroundStart ?? p.start ?? p.backgroundWords.first?.start ?? start,
+                        end: p.backgroundEnd ?? p.end ?? p.backgroundWords.last?.end ?? (end ?? start),
                         text: backgroundContent,
                         words: p.backgroundWords,
                         translation: bestTranslation(p.backgroundTranslations),
@@ -594,11 +663,13 @@ enum LyricsParser {
             return lastPersonIsDuet
         }
 
-        private func appendWord(_ word: LyricWord, toBackground: Bool) {
+        private func appendWord(_ word: LyricWord, rawText: String, toBackground: Bool) {
             if toBackground {
                 paragraph?.backgroundWords.append(word)
+                paragraph?.backgroundParts.append(rawText)
             } else {
                 paragraph?.words.append(word)
+                paragraph?.contentParts.append(rawText)
             }
         }
 
@@ -629,6 +700,7 @@ enum LyricsParser {
     private static func parseTimedText(_ text: String) -> [TimedText] {
         guard !text.isEmpty else { return [] }
         let normalized = normalizeNewlines(text)
+        let offset = parseOffsetSeconds(normalized)
         var result: [TimedText] = []
         for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(raw).trimmingCharacters(in: .whitespaces)
@@ -648,7 +720,7 @@ enum LyricsParser {
             let content = stripTags(String(rest)).trimmingCharacters(in: .whitespaces)
             guard !times.isEmpty, !content.isEmpty else { continue }
             for time in times {
-                result.append(TimedText(time: time, text: content))
+                result.append(TimedText(time: max(0, time + offset), text: content))
             }
         }
         return result
@@ -744,7 +816,9 @@ enum LyricsParser {
     }
 
     private static func stripTags(_ text: String) -> String {
-        text.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
+        guard let regex = htmlTagRegex else { return text }
+        let ns = text as NSString
+        return regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
     }
 
     private static func parseTimeTag(_ raw: String) -> Double? {
