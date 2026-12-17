@@ -8,7 +8,7 @@
 
 原生界面 · Apple Music 风格 · 多平台搜索 · 无 Electron / 无 React Native
 
-[![Version](https://img.shields.io/badge/Version-1.1.0-red)](https://github.com/OwenYyds/SONORA/releases)
+[![Version](https://img.shields.io/badge/Version-1.1.1-red)](https://github.com/OwenYyds/SONORA/releases)
 [![Release](https://img.shields.io/github/v/release/OwenYyds/SONORA?label=Release)](https://github.com/OwenYyds/SONORA/releases)
 [![Platform](https://img.shields.io/badge/Platform-iOS%2027%2B-black?logo=apple)](https://developer.apple.com/ios/)
 [![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)](https://swift.org)
@@ -59,17 +59,17 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 <tr>
 <td align="center"><img src="docs/screenshots/search.jpg" width="240"><br><sub>单源搜索（音源下拉 + 音质优先）</sub></td>
 <td align="center"><img src="docs/screenshots/charts.jpg" width="240"><br><sub>搜索页内嵌排行榜（液态玻璃卡片）</sub></td>
-<td align="center"><img src="docs/screenshots/player.jpg" width="240"><br><sub>播放页（音质/来源徽章）</sub></td>
+<td align="center"><img src="docs/screenshots/player.jpg" width="240"><br><sub>播放页（逐字歌词 + 音质徽章）</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/playlist.jpg" width="240"><br><sub>播放列表详情（拼贴封面 + 随机/播放/下载）</sub></td>
+<td align="center"><img src="docs/screenshots/playlist.jpg" width="240"><br><sub>播放列表详情（拼贴封面 + 随机 / 播放 / 批量下载）</sub></td>
 <td align="center"><img src="docs/screenshots/queue.jpg" width="240"><br><sub>待播清单</sub></td>
 <td align="center"><img src="docs/screenshots/library.jpg" width="240"><br><sub>媒体库</sub></td>
 </tr>
 <tr>
 <td align="center"><img src="docs/screenshots/library-songs.jpg" width="240"><br><sub>歌曲（含下载标记）</sub></td>
 <td align="center"><img src="docs/screenshots/settings.jpg" width="240"><br><sub>设置</sub></td>
-<td align="center"><img src="docs/screenshots/sources.jpg" width="240"><br><sub>音源</sub></td>
+<td align="center"><img src="docs/screenshots/sources.jpg" width="240"><br><sub>音源管理（音源信息已打码）</sub></td>
 </tr>
 </table>
 
@@ -105,12 +105,15 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 - 搜索页默认（未搜索时）直接展示排行榜卡片，开始搜索后隐藏
 - 平台切换：网易云 → QQ音乐 → 酷我 → 酷狗，默认网易云
 - 卡片为平台配色液态玻璃（红色系 / 蓝色系…），带玻璃音源徽章
-- 点开为弹出式榜单歌曲页：拼贴封面 + 随机 / 播放 / 下载（下载前确认），右上角可收藏整个榜单为本地歌单
+- 点开为弹出式榜单歌曲页：拼贴封面 + 随机 / 播放 / 批量下载（统一确认逻辑，仅入队未下载歌曲；全部已下载时提示「所有歌曲均已下载」），右上角可收藏整个榜单为本地歌单
 - 每行仅保留「⋯」菜单：加入歌单 / 下载
 
 ### 播放
 
-- AVPlayer 在线播放，跨音源自动降级：`酷我 → 酷狗 → QQ → 网易云 → 咪咕`（要求歌手匹配，避免串版本）
+- AVPlayer 在线播放，跨音源自动降级：`网易云 → QQ音乐 → 酷狗 → 酷我 → 咪咕`（跳过当前平台，要求歌手匹配，避免串版本）
+- 换源过程只在结束时提示一条结果（成功「已替换为 X 音源」/ 失败「所有音源都无法播放」），不再连续弹出多条中间提示
+- 换源后按歌名 / 歌手 / 时长校验歌词候选（歌手不匹配或时长差 >30s 直接拒绝），避免播放歌曲与歌词对不上
+- 换源后封面自动补齐（原曲封面 → 同曲候选封面 → 候选平台封面），歌词区与控件区采用弹性布局（在最小 / 最大范围内按可用高度分配，真机大屏不再出现过远间距）
 - 后台音频、锁屏 / 灵动岛信息（封面、进度、上一首下一首）
 - Apple Music 风格播放页：
   - 顶部小封面 + 歌名/歌手 + 收藏 + 更多菜单
@@ -121,7 +124,7 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 - **全屏歌词**：按住歌词区域任意位置并向下滑动进入沉浸式全屏歌词，按住并向上滑动退出；轻点歌词行可跳转
 - 从迷你播放器位置向上滑入 / 向下收回，支持下拉关闭；真实迷你播放器始终保留在底层，不使用快照覆盖，展开态不裁剪圆角，避免边缘露出底层内容
 - 退出 App 后记住上次播放的歌曲与完整待播队列：冷启动时迷你播放器与播放页以该曲占位，待播清单显示上次的整个歌单，点播放即可从上次那首继续听整个歌单
-- **歌词**：Core Animation 逐字歌词，支持 LRC / 增强 LRC / YRC / TTML；LRC 行级歌词连续扫光、逐字歌词逐字扫光；当前行放大清晰、非当前行真实高斯模糊、长音强调、间奏三点、点击歌词行跳转、轻点空白切换全屏；支持逐词/逐字时间校验、动态换行、音译/罗马音、TTML 多语言翻译、对唱、背景人声与 Ruby 注音；背景由 `MTAudioProcessingTap + vDSP` 四频段能量驱动，4 个柔焦光斑分别随频段快起慢落呼吸
+- **歌词**：Core Animation 逐字歌词，支持 LRC / 增强 LRC / YRC / TTML；LRC 行级歌词连续扫光、逐字歌词逐字扫光；当前行放大清晰、非当前行真实高斯模糊、长音强调、间奏三点、点击歌词行跳转、轻点空白切换全屏；歌词区域上下边缘弹性渐隐过渡（不再生硬裁切）；支持逐词/逐字时间校验、动态换行、音译/罗马音、TTML 多语言翻译、对唱、背景人声与 Ruby 注音；背景由 `MTAudioProcessingTap + vDSP` 四频段能量驱动，4 个柔焦光斑分别随频段快起慢落呼吸
 - **歌词翻译开关**：播放页底部控制栏独立「翻译」按钮，默认关闭；仅非中文歌词受开关影响，开启后同步显示中文翻译，中文歌词不显示翻译
 - 播放地址缓存，可在设置里清空
 
@@ -138,7 +141,8 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 - 歌手列表使用平台真实艺人照片（取不到时回退到歌曲封面），结果本地缓存
 - **已下载页**：搜索、排序（最近下载 / 歌名 / 歌手 / 音质）、多选删除、删除全部、播放/分享/加入歌单；下载完成时就把标题/歌手/专辑/封面/歌词写入音频文件（MP3/FLAC/M4A），分享直接使用该文件
 - **下载管理**：只显示正在下载（进度 + 排队 + 取消排队）与下载历史（失败可重试、可清空）
-- **播放列表详情**：2×2 拼贴封面、歌单名、随机 / 播放 / 下载（全部已下载显示 ✓）、右上角设置菜单（排序方式 / 移除该播放列表）；顶部搜索框随列表滚动，回到顶部才显示
+- **播放列表详情**：2×2 拼贴封面、歌单名、随机 / 播放 / 批量下载（全部已下载显示 ✓，下载中置灰）、右上角设置菜单（排序方式 / 移除该播放列表）；顶部搜索框随列表滚动，回到顶部才显示
+- **统一批量下载**：播放列表详情、收藏歌曲、榜单歌曲共用同一套批量下载按钮——点击后确认「将下载…中尚未下载的 N 首歌曲」，仅入队未下载歌曲；全部已下载时点击提示「所有歌曲均已下载」；下载中按钮置灰禁用
 - **底部导航**：原生 Liquid Glass TabView（媒体库 + 搜索，搜索为 `.search` role 独立按钮，Tab 栏收起后仍留在右侧）
 - **迷你播放器**：原生 `.tabViewBottomAccessory` 配件，随 Tab 栏展开 / 收起切换两种布局；含封面、歌名/歌手、播放暂停、下一首
 - 切换 Tab 保留各页状态；再次点击当前 Tab 回到 1 级页面
@@ -146,10 +150,11 @@ App **不内置任何音源、Key 或音源链接**，音源由使用者自行�
 ### 其他
 
 - 自定义歌单：新建、重命名、删除、添加歌曲、播放全部；新歌单和新添加的歌曲默认置顶
-- 收藏歌曲：播放页星标按钮切换收藏，已收藏显示红色实心星；媒体库「收藏歌曲」单独保存和展示
+- 收藏歌曲：播放页星标按钮切换收藏，已收藏显示红色实心星；媒体库「收藏歌曲」单独保存和展示，并支持一键批量下载
 - 下载：离线播放、左滑删除、封面与元数据本地保存；下载完成即把标题/歌手/专辑/封面/歌词写入音频文件（MP3 ID3v2.3 / FLAC / M4A），旧下载启动后自动回填，分享只负责把已内嵌元数据的原文件交给系统分享面板
 - LX Music 数据同步（协议 v4）：AES-128-ECB + RSA-OAEP 认证，WebSocket 同步自定义歌单，超过 1KB 的消息按 LX 约定 gzip 压缩；同步服务器地址与密码会被记住（密码优先存 Keychain），后续只需点击「开始同步」
   - 一键「开始同步」：先拉取云端数据与本机比较；一致则结束，不一致时由用户选择「覆盖云端（以本地为最新）」或「覆盖本地（以云端为最新）」后执行对应同步
+  - 修复 WebSocket 超时任务误关连接导致的「同步连接失败：Socket未连接」，以及冲突弹窗点击「覆盖云端 / 覆盖本地」后被误判为「已取消同步」
 - 迷你播放条、播放结束自动下一首、播放地址缓存
 - 统一的全局 tips / 确认框：居中偏上显示，所有提示与二次确认（删除全部下载、移除歌单等）共用
 - 全局收起输入法：滑动任意列表或点击输入框 / 键盘以外的区域自动收起键盘
@@ -213,7 +218,7 @@ xcodebuild -project SONORA.xcodeproj -scheme SONORA \
 ## 使用流程
 
 1. 打开 **设置 → 音源**，用链接或本地 `.js` 导入 LX 音源
-2. 回到 **搜索**，输入关键词，切换单曲 / 歌单 / 歌手
+2. 回到 **搜索**，输入关键词，切换单曲 / 歌单
 3. 点歌曲直接播放；点「⋯」可下载、加入歌单
 4. 播放页点底部「列表」查看待播清单，用顶部两个开关控制随机 / 循环
 5. 歌单与下载的内容统一在 **媒体库** 里查看
@@ -259,8 +264,8 @@ SONORA/
 │   └── Assets.xcassets
 ├── LICENSE                             # Apache-2.0
 ├── docs/
-│   ├── releases/                       # 版本更新日志
-│   └── screenshots/
+│   ├── releases/                       # 版本更新日志（1.0.8 ~ 1.1.1）
+│   └── screenshots/                    # README 截图（900 宽 JPEG）
 └── README.md
 ```
 
@@ -294,7 +299,7 @@ SONORA/
 
 ## 已知限制
 
-- 咪咕不支持排行榜、歌单搜索、歌手搜索；QQ音乐不支持歌手搜索
+- 咪咕不支持排行榜、歌单搜索、歌手搜索；QQ音乐不支持歌手搜索（搜索页已移除「歌手」分类，搜索歌手名直接返回热门歌曲）
 - 没有评论、MV、电台、播客
 - 下载不支持断点续传（小文件直下）
 - 分享元数据写入支持 MP3 / FLAC / M4A；其他格式会回退为分享原始下载文件
@@ -315,7 +320,7 @@ SONORA/
 <details>
 <summary><b>某首歌播放失败 / 只有部分平台能播？</b></summary>
 
-App 会按 `酷狗 → 酷我 → QQ → 网易云 → 咪咕` 顺序自动降级并提示，全部失败通常是音源不支持该平台或版权限制。
+App 会按 `网易云 → QQ音乐 → 酷狗 → 酷我 → 咪咕` 顺序自动降级并在结束时提示结果，全部失败通常是音源不支持该平台或版权限制。
 </details>
 
 <details>

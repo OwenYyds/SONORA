@@ -35,6 +35,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     var nowPlayingQueueIndex: Int?
     var nowPlayingQueueCount: Int?
     private var hasFinished = false
+    /// 同一个 item 只上报一次异常（广告短片 / 加载失败），避免重复触发兜底与重复 Tip
+    private var didReportInvalidDuration = false
+    private var didReportPlaybackFailed = false
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -115,6 +118,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         duration = track.duration
         progressModel.fraction = 0
         hasFinished = false
+        didReportInvalidDuration = false
+        didReportPlaybackFailed = false
         isLoading = true
         isPlaying = true
         errorMessage = nil
@@ -131,6 +136,8 @@ final class PlayerEngine: NSObject, ObservableObject {
                     if seconds.isFinite, seconds > 0 {
                         // 音源返回广告 / 试听片段：实际时长远小于歌曲应有长度
                         if let track = self.current, Self.isSuspiciouslyShort(actual: seconds, expected: track.duration) {
+                            guard !self.didReportInvalidDuration else { return }
+                            self.didReportInvalidDuration = true
                             DebugLog.write("[PLAY] suspicious short audio \(seconds)s for \(track.name) (expected \(track.duration)s)")
                             self.duration = seconds
                             // 广告/试听片段立即暂停，避免兜底搜索期间继续播放
@@ -148,7 +155,10 @@ final class PlayerEngine: NSObject, ObservableObject {
                     self.isPlaying = false
                     self.errorMessage = item.error?.localizedDescription ?? "音频加载失败"
                     DebugLog.write("[PLAY] failed \(String(describing: item.error))")
-                    // 地址过期/404/格式不支持：交给协调器尝试跨音源兜底
+                    // 地址过期/404/格式不支持：交给协调器尝试跨音源兜底。
+                    // 同一 item 已经按“广告短片”上报过时不再重复上报，避免两次兜底与重复 Tip。
+                    guard !self.didReportInvalidDuration, !self.didReportPlaybackFailed else { return }
+                    self.didReportPlaybackFailed = true
                     if let track = self.current {
                         self.onPlaybackFailed?(track)
                     }
@@ -796,9 +806,15 @@ final class PlaybackCoordinator: ObservableObject {
                 && !invalidTriedPlatforms.contains($0)
                 && info.sources[$0.rawValue] != nil
         }
-        guard !platforms.isEmpty else { return false }
+        guard !platforms.isEmpty else {
+            // 没有其他可用音源：直接提示失败（整个换源流程只弹这一条）
+            TipCenter.shared.error("所有音源都无法播放《\(original.name)》")
+            return false
+        }
 
-        TipCenter.shared.error("《\(original.name)》当前音源（\(original.platform.title)）无法播放")
+        // 换源过程不再弹“当前音源无法播放 / 正在替换音源…”等中间提示：
+        // 整个过程只在结束时弹一条结果提示（成功：“已替换为 X 音源”，失败：“所有音源都无法播放”）。
+        DebugLog.write("[FALLBACK] start \(original.platform.rawValue) \(original.name)/\(original.singer)")
         // 兜底搜索/请求可能持续数秒，先暂停旧音频
         player.pause()
         await fallbackPause()
@@ -810,11 +826,9 @@ final class PlaybackCoordinator: ObservableObject {
         ].filter { !$0.isEmpty }
 
         for platform in platforms {
-            TipCenter.shared.show(
-                "正在替换音源：\(platform.title)…",
-                symbol: "arrow.triangle.2.circlepath",
-                tint: .orange
-            )
+            // 中间过程只写调试日志，不再弹“正在替换音源…”提示：
+            // 避免和随后的“已替换为 X 音源”形成两条几乎相同的 TIPS。
+            DebugLog.write("[FALLBACK] trying \(platform.rawValue)")
             await fallbackPause()
             guard isCurrentPlayback(generation) else { return false }
 
@@ -833,10 +847,23 @@ final class PlaybackCoordinator: ObservableObject {
                     guard let urlString, let url = URL(string: urlString) else { continue }
 
                     guard queue.indices.contains(currentIndex) else { return false }
-                    queue[currentIndex] = candidate
+                    // 换源候选可能缺少封面信息（例如 QQ 音乐部分搜索结果专辑 mid 为空），
+                    // 用原曲封面 / 同曲候选封面 / 候选平台可解析的封面补齐，避免换源后封面丢失
+                    var resolvedCandidate = candidate
+                    if resolvedCandidate.imageURL == nil {
+                        resolvedCandidate.imageURL = await fallbackCoverURL(
+                            for: candidate,
+                            original: original,
+                            candidates: candidates
+                        )
+                    }
+                    if resolvedCandidate.localCoverURL == nil {
+                        resolvedCandidate.localCoverURL = original.localCoverURL
+                    }
+                    queue[currentIndex] = resolvedCandidate
                     saveQueue()
-                    player.play(track: candidate, url: url, quality: quality)
-                    DebugLog.write("[FALLBACK] \(original.platform.rawValue) \(original.name)/\(original.singer) -> \(candidate.platform.rawValue) \(candidate.name)/\(candidate.singer)")
+                    player.play(track: resolvedCandidate, url: url, quality: quality)
+                    DebugLog.write("[FALLBACK] \(original.platform.rawValue) \(original.name)/\(original.singer) -> \(candidate.platform.rawValue) \(candidate.name)/\(candidate.singer) cover=\(resolvedCandidate.imageURL != nil)")
                     TipCenter.shared.show(
                         "已替换为 \(candidate.platform.title) 音源",
                         symbol: "checkmark.circle.fill",
@@ -847,7 +874,7 @@ final class PlaybackCoordinator: ObservableObject {
             }
 
             guard isCurrentPlayback(generation) else { return false }
-            TipCenter.shared.error("\(platform.title) 也没有找到可播放的版本")
+            DebugLog.write("[FALLBACK] \(platform.rawValue) no playable candidate")
             await fallbackPause()
             guard isCurrentPlayback(generation) else { return false }
         }
@@ -858,7 +885,8 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// AVPlayer 加载失败（地址过期/404/格式不支持）：当作无法播放，走跨音源兜底
     private func handlePlaybackFailed(_ track: MusicTrack) async {
-        guard currentTrack?.id == track.id || player.current?.id == track.id else { return }
+        // 只处理当前队列曲目：切歌瞬间旧 player.current 的失败不能触发旧歌兜底
+        guard currentTrack?.id == track.id else { return }
         let generation = beginPlaybackRequest()
         invalidTriedPlatforms.insert(track.platform)
         guard invalidTriedPlatforms.count < 5 else {
@@ -869,7 +897,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
         if await tryFallback(from: track, generation: generation) { return }
         guard isCurrentPlayback(generation) else { return }
-        TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
+        // tryFallback 失败时已提示“所有音源都无法播放”，这里不再重复弹同一个 Tip
         player.stopForInvalidSource()
         invalidTriedPlatforms.removeAll()
     }
@@ -879,7 +907,8 @@ final class PlaybackCoordinator: ObservableObject {
     private var invalidTriedPlatforms: Set<MusicPlatform> = []
 
     private func handleInvalidDuration(_ track: MusicTrack) async {
-        guard currentTrack?.id == track.id || player.current?.id == track.id else { return }
+        // 只处理当前队列曲目，避免旧 item 回调误触发兜底
+        guard currentTrack?.id == track.id else { return }
         let generation = beginPlaybackRequest()
         invalidTriedPlatforms.insert(track.platform)
         guard invalidTriedPlatforms.count < 5 else {
@@ -888,10 +917,10 @@ final class PlaybackCoordinator: ObservableObject {
             invalidTriedPlatforms.removeAll()
             return
         }
-        TipCenter.shared.error("《\(track.name)》音源返回的音频异常（疑似广告片段），正在重新获取")
+        DebugLog.write("[FALLBACK] invalid duration \(track.name) (\(track.platform.rawValue))")
         if await tryFallback(from: track, generation: generation) { return }
         guard isCurrentPlayback(generation) else { return }
-        TipCenter.shared.error("所有音源都无法播放《\(track.name)》")
+        // tryFallback 失败时已提示“所有音源都无法播放”，这里不再重复弹同一个 Tip
         player.stopForInvalidSource()
         invalidTriedPlatforms.removeAll()
     }
@@ -903,6 +932,32 @@ final class PlaybackCoordinator: ObservableObject {
 
     private var preferredQuality: AudioQuality {
         AudioQuality(rawValue: UserDefaults.standard.string(forKey: "lx.preferredQuality") ?? "") ?? .k128
+    }
+
+    /// 换源候选缺少封面时的补齐顺序：原曲封面 → 同一次搜索结果中同曲目的其他候选 → 候选平台自身可解析的封面。
+    private func fallbackCoverURL(
+        for candidate: MusicTrack,
+        original: MusicTrack,
+        candidates: [MusicTrack]
+    ) async -> URL? {
+        if let url = original.imageURL { return url }
+        if let url = await CoverService.shared.coverURL(for: original) { return url }
+
+        let targetName = normalizedSearchText(candidate.name)
+        let targetSinger = normalizedSearchText(candidate.singer)
+        if let donor = candidates.first(where: { other in
+            guard let url = other.imageURL, !url.absoluteString.isEmpty else { return false }
+            let name = normalizedSearchText(other.name)
+            guard !name.isEmpty, !targetName.isEmpty else { return false }
+            let nameMatches = name == targetName || name.contains(targetName) || targetName.contains(name)
+            guard nameMatches else { return false }
+            let singer = normalizedSearchText(other.singer)
+            if targetSinger.isEmpty || singer.isEmpty { return true }
+            return singer == targetSinger || singer.contains(targetSinger) || targetSinger.contains(singer)
+        }) {
+            return donor.imageURL
+        }
+        return await CoverService.shared.coverURL(for: candidate)
     }
 
     /// 跨音源兜底时只接受「同一版本」：歌名必须一致或互相包含，且歌手要能对上，

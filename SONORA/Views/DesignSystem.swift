@@ -142,6 +142,99 @@ struct AMPlayShuffleBar: View {
     }
 }
 
+// MARK: - 批量下载
+
+/// 列表页统一的「批量下载」按钮：确认提示、入队、下载中 / 已全部下载置灰、全部已下载提示。
+/// 仅用于整列表的批量下载；单首歌下载按钮不要使用。
+struct BatchDownloadButton: View {
+    /// 整列表歌曲（不受搜索过滤影响）
+    let tracks: [MusicTrack]
+    /// 确认提示中的列表名称，例如「该歌单」「收藏歌曲」「该榜单」
+    let listName: String
+    var size: CGFloat = 52
+    var iconFontSize: CGFloat = 18
+
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var sources: SourceManager
+    @State private var isEnqueuing = false
+
+    private var allDownloaded: Bool {
+        !tracks.isEmpty && tracks.allSatisfy { downloads.isDownloaded($0) }
+    }
+
+    private var isDownloading: Bool {
+        isEnqueuing || tracks.contains { downloads.isDownloading($0) }
+    }
+
+    var body: some View {
+        let downloading = isDownloading
+        Button {
+            handleTap()
+        } label: {
+            Image(systemName: allDownloaded ? "arrow.down.circle.fill" : "arrow.down")
+                .font(.system(size: iconFontSize, weight: .semibold))
+                .foregroundStyle(downloading || allDownloaded ? Color.secondary : Color.primary)
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .opacity(downloading ? 0.55 : 1)
+        .disabled(downloading)
+        .accessibilityLabel(allDownloaded ? "已全部下载" : (downloading ? "正在下载" : "下载全部"))
+    }
+
+    private func handleTap() {
+        guard !isDownloading else { return }
+        let missing = tracks.filter { !downloads.isDownloaded($0) }
+        guard !missing.isEmpty else {
+            TipCenter.shared.show("所有歌曲均已下载", symbol: "checkmark.circle.fill", tint: .green)
+            return
+        }
+        TipCenter.shared.confirm(
+            "将下载\(listName)中尚未下载的 \(missing.count) 首歌曲",
+            confirmTitle: "下载全部",
+            destructive: false
+        ) {
+            enqueue(missing)
+        }
+    }
+
+    private func enqueue(_ missing: [MusicTrack]) {
+        guard !isEnqueuing else { return }
+        // 点击确认后立即置灰，防止重复触发
+        isEnqueuing = true
+        Task {
+            defer { isEnqueuing = false }
+            await sources.reloadIfNeeded()
+            for track in missing {
+                if downloads.isDownloaded(track) { continue }
+                await downloads.enqueue(track: track, source: sources)
+            }
+        }
+    }
+}
+
+/// 列表页统一：批量下载入队失败（如未配置音源）通过全局 Tip 提示
+private struct DownloadErrorTipModifier: ViewModifier {
+    @ObservedObject var downloads: DownloadManager
+
+    func body(content: Content) -> some View {
+        content.onChange(of: downloads.errorMessage) { _, value in
+            if let value, !value.isEmpty {
+                TipCenter.shared.error(value)
+                downloads.dismissError()
+            }
+        }
+    }
+}
+
+extension View {
+    func downloadErrorTip(_ downloads: DownloadManager) -> some View {
+        modifier(DownloadErrorTipModifier(downloads: downloads))
+    }
+}
+
 // MARK: - 条件修饰符
 
 extension View {

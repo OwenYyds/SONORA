@@ -275,8 +275,10 @@ final class KaraokeLyricsUIView: UIView {
 
     private func updateInsets() {
         // 当前行固定在视口偏上位置，上下留出空间，避免第一行/最后一行贴边。
-        let top = bounds.height * 0.34
-        let bottom = max(24, bounds.height * 0.56)
+        // 当前行锚点 / 底部留白随歌词区高度弹性变化，并限制在最小 / 最大值之间：
+        // 锚点略低于居中位置，让歌词更靠近下方播放控件，同时下方仍留出后续歌词的展示空间。
+        let top = min(max(bounds.height * 0.42, 72), 220)
+        let bottom = min(max(bounds.height * 0.46, 96), 240)
         scrollView.contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
     }
 

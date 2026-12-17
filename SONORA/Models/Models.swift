@@ -1229,9 +1229,21 @@ final class DownloadManager: ObservableObject {
         record(for: track) != nil
     }
 
+    /// 轻量判断（收藏页等只需 SavedTrack 的场景，避免构造完整 MusicTrack）
+    func isDownloaded(saved: SavedTrack) -> Bool {
+        if recordIndex[saved.id] != nil { return true }
+        return records.contains { $0.platform == saved.platform && $0.songmid == saved.songmid }
+    }
+
     func isDownloading(_ track: MusicTrack) -> Bool {
         (currentTrack.map { matches($0, track) } ?? false)
             || pending.contains { matches($0, track) }
+    }
+
+    func isDownloading(saved: SavedTrack) -> Bool {
+        if let current = currentTrack,
+           current.platform == saved.platform, current.songmid == saved.songmid { return true }
+        return pending.contains { $0.platform == saved.platform && $0.songmid == saved.songmid }
     }
 
     /// 队列里的进度（0 表示还没开始）
@@ -2471,20 +2483,28 @@ private final class LXSyncClient {
         socket.resume()
         defer { socket.cancel(with: .normalClosure, reason: nil) }
 
+        // receive() 本身没有超时：整个同步流程共用一个 25s 超时任务，到期 cancel socket 让 receive 立即返回。
+        // 注意：任务被取消时必须直接返回，不能在取消后继续执行 socket.cancel —— 否则每处理完一条消息，
+        // defer 取消超时任务后仍会误关 socket，导致后续 receive 报“Socket未连接”。
         let deadline = Date().addingTimeInterval(25)
+        let deadlineTask = Task {
+            do {
+                try await Task.sleep(nanoseconds: 25_000_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer { deadlineTask.cancel() }
         while !finished && Date() < deadline {
             let message: URLSessionWebSocketTask.Message
-            // receive() 本身没有超时：到期直接 cancel socket，让 receive 立即失败返回
-            let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0 else { break }
-            let timeoutTask = Task {
-                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
-                socket.cancel(with: .goingAway, reason: nil)
-            }
-            defer { timeoutTask.cancel() }
             do {
                 message = try await socket.receive()
             } catch {
+                if Date() >= deadline {
+                    throw LXSyncError.message("同步超时")
+                }
                 throw LXSyncError.message("同步连接失败：\(error.localizedDescription)")
             }
             let text: String

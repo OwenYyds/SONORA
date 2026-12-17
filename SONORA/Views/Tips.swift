@@ -64,6 +64,16 @@ final class TipCenter: ObservableObject {
 
     private func present(_ tip: Tip, autoDismissAfter seconds: Double?) {
         dismissTask?.cancel()
+        // 相同内容的普通提示已在展示时只续期、不重复弹出，避免出现“两个相同 TIPS”
+        if current?.text == tip.text, current?.confirmTitle == nil, tip.confirmTitle == nil {
+            guard let seconds else { return }
+            dismissTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                await MainActor.run { self?.dismiss() }
+            }
+            return
+        }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             current = tip
         }

@@ -694,6 +694,7 @@ struct FavoritesView: View {
     var body: some View {
         let items = filtered
         let queue = items.map(\.musicTrack)
+        let allTracks = favorites.tracks.map(\.musicTrack)
         Group {
             if favorites.tracks.isEmpty {
                 ContentUnavailableView("还没有收藏歌曲", systemImage: "star")
@@ -711,11 +712,14 @@ struct FavoritesView: View {
                             .listRowBackground(Color.clear)
                     } else {
                         Section {
-                            AMPlayShuffleBar(
-                                isEnabled: !items.isEmpty,
-                                onPlay: { play(from: items) },
-                                onShuffle: { shuffle(from: items) }
-                            )
+                            HStack(spacing: 12) {
+                                AMPlayShuffleBar(
+                                    isEnabled: !items.isEmpty,
+                                    onPlay: { play(from: items) },
+                                    onShuffle: { shuffle(from: items) }
+                                )
+                                BatchDownloadButton(tracks: allTracks, listName: "收藏歌曲")
+                            }
                             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
@@ -748,6 +752,7 @@ struct FavoritesView: View {
         }
         .navigationTitle("收藏歌曲")
         .navigationBarTitleDisplayMode(.large)
+        .downloadErrorTip(downloads)
     }
 }
 

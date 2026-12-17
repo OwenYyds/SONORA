@@ -195,7 +195,7 @@ enum LyricProvider {
             URLQueryItem(name: "ver", value: "1"),
             URLQueryItem(name: "man", value: "yes"),
             URLQueryItem(name: "client", value: "mobi"),
-            URLQueryItem(name: "keyword", value: track.name),
+            URLQueryItem(name: "keyword", value: searchKeyword(for: track)),
             URLQueryItem(name: "duration", value: durationMs),
             URLQueryItem(name: "hash", value: ""),
         ]
@@ -210,13 +210,16 @@ enum LyricProvider {
     }
 
     private static func downloadKugouLyric(candidates: [[String: Any]], track: MusicTrack) async throws -> [String: Any] {
-        // 按时长接近程度排序，最多尝试 3 个候选
-        let sorted = candidates.sorted { lhs, rhs in
-            let l = abs(Double(intValue(lhs["duration"])) / 1000 - track.duration)
-            let r = abs(Double(intValue(rhs["duration"])) / 1000 - track.duration)
-            return l < r
+        // 按「歌名 / 歌手 / 时长」匹配度排序，最多尝试 3 个候选；
+        // 歌名或歌手对不上的候选直接丢弃，避免换源后拿到同名不同歌的歌词。
+        let sorted = candidates.compactMap { candidate -> (candidate: [String: Any], score: Int)? in
+            let score = candidateMatchScore(candidate, track: track)
+            guard score > 0 else { return nil }
+            return (candidate, score)
         }
-        for candidate in sorted.prefix(3) {
+        .sorted { $0.score > $1.score }
+        for item in sorted.prefix(3) {
+            let candidate = item.candidate
             guard let id = candidate["id"] as? String, !id.isEmpty,
                   let accesskey = candidate["accesskey"] as? String else { continue }
             var components = URLComponents(string: "https://lyrics.kugou.com/download")
@@ -323,15 +326,64 @@ enum LyricProvider {
             if !singer.isEmpty, !candidateSinger.isEmpty {
                 if candidateSinger == singer { score += 40 }
                 else if candidateSinger.contains(singer) || singer.contains(candidateSinger) { score += 20 }
-                else { score -= 25 }
+                else { return nil } // 歌手对不上直接拒绝，避免拿到别人的歌词
             }
-            let delta = abs(candidate.duration - original.duration)
-            if delta > 0, delta <= 5 { score += 15 }
-            else if delta > 60 { score -= 20 }
+            // 时长差过大（超过 30 秒）说明是不同版本（Live / 翻唱 / 混音），歌词时间轴对不上，直接拒绝
+            if original.duration > 0, candidate.duration > 0 {
+                let delta = abs(candidate.duration - original.duration)
+                if delta > 30 { return nil }
+                if delta <= 5 { score += 15 }
+            }
             return (candidate, score)
         }
         .sorted { $0.1 > $1.1 }
         .map(\.0)
+    }
+
+    /// 歌词搜索关键词：歌名 + 歌手（歌手为空时只用歌名）
+    private static func searchKeyword(for track: MusicTrack) -> String {
+        let name = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let singer = track.singer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return singer }
+        if singer.isEmpty { return name }
+        return "\(name) \(singer)"
+    }
+
+    private static func normalizeText(_ text: String) -> String {
+        let allowed = CharacterSet.alphanumerics
+        return String(text.lowercased().unicodeScalars.filter { allowed.contains($0) })
+    }
+
+    /// 酷狗歌词候选匹配打分：歌名 / 歌手对不上返回 0（拒绝）；字段缺失时退化为时长排序
+    private static func candidateMatchScore(_ candidate: [String: Any], track: MusicTrack) -> Int {
+        let name = normalizeText(track.name)
+        let singer = normalizeText(track.singer)
+        let candidateName = normalizeText(stringValue(candidate["song"]))
+        let candidateSinger = normalizeText(stringValue(candidate["singer"]))
+        var score = 0
+
+        if !name.isEmpty, !candidateName.isEmpty {
+            if candidateName == name { score += 100 }
+            else if candidateName.contains(name) || name.contains(candidateName) { score += 40 }
+            else { return 0 }
+        }
+
+        if !singer.isEmpty, !candidateSinger.isEmpty {
+            if candidateSinger == singer { score += 40 }
+            else if candidateSinger.contains(singer) || singer.contains(candidateSinger) { score += 20 }
+            else { return 0 }
+        }
+
+        let candidateDuration = Double(intValue(candidate["duration"])) / 1000
+        if track.duration > 0, candidateDuration > 0 {
+            let delta = abs(candidateDuration - track.duration)
+            // 时长差超过 30 秒视为不同版本，避免时间轴完全对不上
+            if delta > 30 { return 0 }
+            if delta <= 5 { score += 15 }
+        }
+
+        // 歌名 / 歌手字段都缺失时（部分接口只返回时长）退化为按时长接近程度排序
+        return max(score, 1)
     }
 
     private static func request(_ url: URL, headers: [String: String] = [:]) async throws -> Data {

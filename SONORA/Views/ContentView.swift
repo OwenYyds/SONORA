@@ -285,6 +285,13 @@ struct PlayerOverlayHost: View {
             .first(where: { $0.isKeyWindow })?.safeAreaInsets.top ?? 59
     }
 
+    private var windowSafeAreaBottom: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?.safeAreaInsets.bottom ?? 34
+    }
+
     var body: some View {
         if player.current != nil || player.lastPlayed != nil {
             GeometryReader { proxy in
@@ -292,7 +299,8 @@ struct PlayerOverlayHost: View {
                     presentation: presentation,
                     namespace: namespace,
                     proxy: proxy,
-                    windowSafeTop: windowSafeAreaTop
+                    windowSafeTop: windowSafeAreaTop,
+                    windowSafeBottom: windowSafeAreaBottom
                 )
             }
             .ignoresSafeArea()
@@ -308,6 +316,7 @@ private struct PlayerOverlayShell: View {
     var namespace: Namespace.ID
     let proxy: GeometryProxy
     let windowSafeTop: CGFloat
+    let windowSafeBottom: CGFloat
 
     @State private var shellVisible = false
     @State private var shellExpanded = false
@@ -334,6 +343,7 @@ private struct PlayerOverlayShell: View {
 
         let shellFrame = shellExpanded ? fullRect : miniLocal
         let safeTop = max(proxy.safeAreaInsets.top, windowSafeTop)
+        let safeBottom = max(proxy.safeAreaInsets.bottom, windowSafeBottom)
         let contentScale = max(0.84, min(0.96, miniLocal.width / max(1, fullSize.width)))
         let contentCenter = shellExpanded
             ? CGPoint(x: fullSize.width * 0.5, y: fullSize.height * 0.5)
@@ -348,7 +358,8 @@ private struct PlayerOverlayShell: View {
             PlayerView(
                 namespace: namespace,
                 isPresented: $presentation.isPresented,
-                topSafeAreaInset: safeTop
+                topSafeAreaInset: safeTop,
+                bottomSafeAreaInset: safeBottom
             )
                 .frame(width: fullSize.width, height: fullSize.height)
                 .ignoresSafeArea(edges: .bottom)
@@ -587,8 +598,11 @@ struct SettingsView: View {
                 "本地与云端歌单不一致",
                 isPresented: Binding(
                     get: { sync.pendingConflict != nil },
-                    set: { presented in
-                        if !presented { sync.cancelConflict() }
+                    set: { _ in
+                        // 注意：点击「覆盖云端 / 覆盖本地」时 alert 也会把 isPresented 置为 false。
+                        // 不能在这里调用 cancelConflict()，否则会先清空 pendingRemoteData，
+                        // 导致按钮的 resolveConflict 直接返回并提示「已取消同步」。
+                        // 取消操作由「取消」按钮显式调用 cancelConflict() 处理。
                     }
                 ),
                 presenting: sync.pendingConflict
@@ -1461,10 +1475,6 @@ struct PlaylistDetailView: View {
         (playlist?.tracks ?? []).map { track(for: $0) }
     }
 
-    private var allDownloaded: Bool {
-        !tracks.isEmpty && tracks.allSatisfy { downloads.isDownloaded($0) }
-    }
-
     /// 搜索 + 排序后的可见条目
     private var visibleSaved: [SavedTrack] {
         guard let playlist else { return [] }
@@ -1590,6 +1600,7 @@ struct PlaylistDetailView: View {
             }
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showRename)
+        .downloadErrorTip(downloads)
     }
 
     private var playlistSearchBar: some View {
@@ -1640,23 +1651,8 @@ struct PlaylistDetailView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("播放")
 
-                // 下载：全部已下载时显示对勾
-                glassCircleButton(
-                    systemImage: allDownloaded ? "arrow.down.circle.fill" : "arrow.down",
-                    size: 52
-                ) {
-                    if !allDownloaded {
-                        let missing = tracks.filter { !downloads.isDownloaded($0) }.count
-                        TipCenter.shared.confirm(
-                            "将下载该歌单中尚未下载的 \(missing) 首歌曲",
-                            confirmTitle: "下载全部",
-                            destructive: false
-                        ) {
-                            downloadAll()
-                        }
-                    }
-                }
-                .accessibilityLabel(allDownloaded ? "已全部下载" : "下载全部")
+                // 批量下载（统一逻辑见 BatchDownloadButton）
+                BatchDownloadButton(tracks: tracks, listName: "该歌单")
             }
             .padding(.top, 2)
         }
@@ -1809,15 +1805,6 @@ struct PlaylistDetailView: View {
         Task { await coordinator.shuffleAll(visibleTracks) }
     }
 
-    private func downloadAll() {
-        guard !allDownloaded else { return }
-        let missing = tracks.filter { !downloads.isDownloaded($0) }
-        Task {
-            for track in missing {
-                await downloads.enqueue(track: track, source: sources)
-            }
-        }
-    }
 }
 
 struct AddToPlaylistView: View {
@@ -2086,10 +2073,6 @@ struct ChartSongsView: View {
         playlists.playlists.contains { $0.name == board.name }
     }
 
-    private var allDownloaded: Bool {
-        !tracks.isEmpty && tracks.allSatisfy { downloads.isDownloaded($0) }
-    }
-
     var body: some View {
         List {
             Section {
@@ -2135,6 +2118,7 @@ struct ChartSongsView: View {
                 errorMessage = nil
             }
         }
+        .downloadErrorTip(downloads)
     }
 
     // MARK: - 头部（与媒体库歌单页一致的样式）
@@ -2179,19 +2163,8 @@ struct ChartSongsView: View {
                 .disabled(tracks.isEmpty)
                 .accessibilityLabel("播放")
 
-                glassCircleButton(systemImage: allDownloaded ? "arrow.down.circle.fill" : "arrow.down", size: 52) {
-                    if !allDownloaded {
-                        let missing = tracks.filter { !downloads.isDownloaded($0) }.count
-                        TipCenter.shared.confirm(
-                            "将下载该榜单中尚未下载的 \(missing) 首歌曲",
-                            confirmTitle: "下载全部",
-                            destructive: false
-                        ) {
-                            downloadAll()
-                        }
-                    }
-                }
-                .accessibilityLabel(allDownloaded ? "已全部下载" : "下载全部")
+                // 批量下载（统一逻辑见 BatchDownloadButton）
+                BatchDownloadButton(tracks: tracks, listName: "该榜单")
             }
             .padding(.top, 2)
         }
@@ -2349,16 +2322,6 @@ struct ChartSongsView: View {
         Task { await coordinator.shuffleAll(tracks) }
     }
 
-    private func downloadAll() {
-        guard !allDownloaded else { return }
-        let missing = tracks.filter { !downloads.isDownloaded($0) }
-        Task {
-            for track in missing {
-                await download(track)
-            }
-        }
-    }
-
     private func load() async {
         guard tracks.isEmpty, !isLoading else { return }
         isLoading = true
@@ -2371,12 +2334,10 @@ struct ChartSongsView: View {
         }
     }
 
+    /// 单首歌下载（列表行「…」菜单使用，不走批量下载逻辑）
     private func download(_ track: MusicTrack) async {
         await sources.reloadIfNeeded()
         await downloads.enqueue(track: track, source: sources)
-        if let error = downloads.errorMessage {
-            errorMessage = error
-        }
     }
 }
 

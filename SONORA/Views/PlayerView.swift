@@ -145,6 +145,7 @@ struct PlayerView: View {
     var namespace: Namespace.ID? = nil
     @Binding var isPresented: Bool
     var topSafeAreaInset: CGFloat = 0
+    var bottomSafeAreaInset: CGFloat = 0
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var sources: SourceManager
     @EnvironmentObject private var downloads: DownloadManager
@@ -174,6 +175,9 @@ struct PlayerView: View {
     @State private var fullscreenTransitionToken = UUID()
     /// 播放页展开/收起转场代次：快速开关时丢弃过期延迟任务
     @State private var pageTransitionToken = UUID()
+    /// 实测顶部 / 底部区域高度，用于把剩余高度弹性分配给歌词区
+    @State private var headerHeight: CGFloat = 80
+    @State private var bottomChromeHeight: CGFloat = 280
     @Environment(\.colorScheme) private var colorScheme
 
     /// 播放页显示的歌曲：正在播放优先，其次上次播放（占位状态）
@@ -187,48 +191,59 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                if !isLyricsFullscreen {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.3))
-                        .frame(width: 36, height: 5)
-                        .padding(.top, 8)
-                        .transition(.opacity)
-                }
+        GeometryReader { proxy in
+            // 歌词/封面区与两段间距都按可用高度弹性计算，并限制在最小 / 最大值之间，
+            // 避免大屏上固定高度 + 无限 Spacer 把歌词和控件越拉越远。
+            let metrics = layoutMetrics(totalHeight: proxy.size.height)
+            ZStack {
+                VStack(spacing: 0) {
+                    if !isLyricsFullscreen {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.3))
+                            .frame(width: 36, height: 5)
+                            .padding(.top, 8)
+                            .transition(.opacity)
+                    }
 
-                // 全屏歌词保留 Apple Music 顶部歌曲信息栏，只隐藏播放控制区。
-                header
-                    .padding(.horizontal, 16)
-                    .padding(.top, isLyricsFullscreen ? 8 : 12)
+                    // 全屏歌词保留 Apple Music 顶部歌曲信息栏，只隐藏播放控制区。
+                    header
+                        .padding(.horizontal, 16)
+                        .padding(.top, isLyricsFullscreen ? 8 : 12)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
 
-                Spacer(minLength: isLyricsFullscreen ? 8 : 12)
+                    if isLyricsFullscreen {
+                        Spacer(minLength: 8)
+                    } else {
+                        Color.clear.frame(height: metrics.topGap)
+                    }
 
-                // 歌词/封面与待播清单共用同一容器：切换时只隐藏内容，不销毁重建歌词层，
-                // 避免从待播清单切回歌词时重新布局、跳行或闪烁。
-                ZStack {
-                    contentArea
-                        .opacity(isQueueVisible ? 0 : 1)
-                        .allowsHitTesting(!isQueueVisible || isLyricsFullscreen)
-                    if isQueueVisible {
-                        // 待播清单和播放页是同一个视图层级：展开/收起时整页一起位移，
-                        // 不再单独淡入，避免出现“列表先出现、页面后展开”的割裂感。
-                        queueSection
+                    // 歌词/封面与待播清单共用同一容器：切换时只隐藏内容，不销毁重建歌词层，
+                    // 避免从待播清单切回歌词时重新布局、跳行或闪烁。
+                    ZStack {
+                        contentArea
+                            .opacity(isQueueVisible ? 0 : 1)
+                            .allowsHitTesting(!isQueueVisible || isLyricsFullscreen)
+                        if isQueueVisible {
+                            // 待播清单和播放页是同一个视图层级：展开/收起时整页一起位移，
+                            // 不再单独淡入，避免出现“列表先出现、页面后展开”的割裂感。
+                            queueSection
+                        }
+                    }
+                    .frame(height: isLyricsFullscreen ? nil : metrics.middleHeight)
+                    .frame(maxHeight: isLyricsFullscreen ? .infinity : nil)
+                    .padding(.horizontal, isLyricsFullscreen ? 0 : 16)
+
+                    if !isLyricsFullscreen {
+                        Color.clear.frame(height: metrics.bottomGap)
+                        // 只做位移，不做整块底部控件的透明度动画，避免包含 UIKit 控件的层级离屏合成。
+                        bottomChrome
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
+                            .transition(.move(edge: .bottom))
                     }
                 }
-                .frame(height: isLyricsFullscreen ? nil : Self.middleAreaHeight)
-                .frame(maxHeight: isLyricsFullscreen ? .infinity : nil)
-                .padding(.horizontal, isLyricsFullscreen ? 0 : 16)
-
-                if !isLyricsFullscreen {
-                    // 只做位移，不做整块底部控件的透明度动画，避免包含 UIKit 控件的层级离屏合成。
-                    bottomChrome
-                        .transition(.move(edge: .bottom))
-                }
+                .padding(.top, topSafeAreaInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(.top, topSafeAreaInset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
         .background(background)
         .offset(y: max(0, dragOffset))
         .gesture(
@@ -250,10 +265,8 @@ struct PlayerView: View {
                     }
                 }
         )
-        .overlay {
-            // 全局规则：tips / 确认框统一显示在屏幕居中偏上
-            TipOverlay()
-        }
+        // 全局提示统一由根 ContentView 的 TipOverlay 渲染（位于播放页 overlay 之上）：
+        // 播放页内再挂一层会导致同一条提示同时渲染两次。
         .overlay(alignment: .top) {
             if let message = coordinator.transientMessage {
                 PlaybackToastBanner(message: message)
@@ -358,6 +371,43 @@ struct PlayerView: View {
                 downloads.dismissError()
             }
         }
+        }
+    }
+
+    // MARK: - 弹性布局
+
+    private struct LayoutMetrics {
+        let middleHeight: CGFloat
+        let topGap: CGFloat
+        let bottomGap: CGFloat
+    }
+
+    /// 把可用高度分配给「歌词/封面区」和两段间距：
+    /// 中间区域弹性占比并限制在 [240, 560]，顶部间距 [8, 28]，底部（歌词↔控件）间距 [12, 32]。
+    private func layoutMetrics(totalHeight: CGFloat) -> LayoutMetrics {
+        // 顶部把手：5pt 胶囊 + 8pt 上间距
+        let handleHeight: CGFloat = 13
+        let usable = max(0, totalHeight - topSafeAreaInset - handleHeight - headerHeight - bottomChromeHeight)
+        var middle = min(max(usable * 0.62, 240), 560)
+        var remaining = max(0, usable - middle)
+        var topGap = min(max(remaining * 0.4, 8), 28)
+        var bottomGap = min(max(remaining - topGap, 12), 32)
+        remaining = max(0, usable - middle - topGap - bottomGap)
+        if remaining > 0 {
+            // 仍有空间时优先扩大歌词/封面区（不超过上限）
+            let extra = min(remaining, 560 - middle)
+            middle += extra
+            remaining -= extra
+        }
+        if remaining > 0 {
+            // 超过中间区域上限后，再把余量分给间距（仍不超过各自上限）
+            let extraTop = min(remaining, 28 - topGap)
+            topGap += extraTop
+            remaining -= extraTop
+            let extraBottom = min(remaining, 32 - bottomGap)
+            bottomGap += extraBottom
+        }
+        return LayoutMetrics(middleHeight: middle, topGap: topGap, bottomGap: bottomGap)
     }
 
     /// 把封面缩到很小再模糊，结果作为静态背景图，避免每帧做高斯模糊
@@ -589,39 +639,59 @@ struct PlayerView: View {
 
     // MARK: - 封面 / 歌词
 
-    /// 歌词 / 封面 / 待播清单三种状态共用同一高度，切换时下方进度条不位移
-    static let middleAreaHeight: CGFloat = 420
-
     private var contentArea: some View {
         Group {
             if showLyrics, let document = lyrics.document, !document.isEmpty {
                 // 歌词视图始终使用同一套 CALayer 渲染；页面转场只暂停刷新，不切换到快照，
                 // 避免展开过程中出现字体/字号切换。
-                KaraokeLyricsView(
-                    document: document,
-                    player: player,
-                    isActive: liveLyricsVisible && !isPageTransitioning && !isQueueVisible && !isLyricsTransitioning,
-                    isFullscreen: isLyricsFullscreen,
-                    isTransitioning: isLyricsTransitioning,
-                    isPageTransitioning: isPageTransitioning,
-                    showsTranslation: showLyricTranslation,
-                    onSetFullscreen: { fullscreen in
-                        let token = UUID()
-                        fullscreenTransitionToken = token
-                        isLyricsTransitioning = true
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                            isLyricsFullscreen = fullscreen
+                GeometryReader { proxy in
+                    // 顶部 / 底部渐隐：长度随区域高度弹性变化并限制在最小 / 最大值之间
+                    //（顶部 20...64pt，底部 24...72pt，且不超过高度的 25% / 30%），
+                    // 避免歌词在区域上下边缘被生硬裁切。
+                    let height = max(proxy.size.height, 1)
+                    let topFade = min(min(max(height * 0.08, 20), 64), height * 0.25)
+                    let bottomFade = min(min(max(height * 0.10, 24), 72), height * 0.30)
+                    let topLocation = topFade / height
+                    let bottomLocation = max(topLocation, 1 - bottomFade / height)
+                    KaraokeLyricsView(
+                        document: document,
+                        player: player,
+                        isActive: liveLyricsVisible && !isPageTransitioning && !isQueueVisible && !isLyricsTransitioning,
+                        isFullscreen: isLyricsFullscreen,
+                        isTransitioning: isLyricsTransitioning,
+                        isPageTransitioning: isPageTransitioning,
+                        showsTranslation: showLyricTranslation,
+                        onSetFullscreen: { fullscreen in
+                            let token = UUID()
+                            fullscreenTransitionToken = token
+                            isLyricsTransitioning = true
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                                isLyricsFullscreen = fullscreen
+                            }
+                            Task {
+                                try? await Task.sleep(nanoseconds: 500_000_000)
+                                guard fullscreenTransitionToken == token else { return }
+                                isLyricsTransitioning = false
+                            }
+                        },
+                        onSeek: { seconds in
+                            player.seek(toSeconds: seconds)
                         }
-                        Task {
-                            try? await Task.sleep(nanoseconds: 500_000_000)
-                            guard fullscreenTransitionToken == token else { return }
-                            isLyricsTransitioning = false
-                        }
-                    },
-                    onSeek: { seconds in
-                        player.seek(toSeconds: seconds)
-                    }
-                )
+                    )
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: topLocation),
+                                .init(color: .black, location: bottomLocation),
+                                .init(color: .clear, location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                }
             } else {
                 TrackCover(
                     track: player.current ?? player.lastPlayed ?? placeholderTrack,
@@ -638,8 +708,7 @@ struct PlayerView: View {
 
     private var bottomChrome: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 16)
-
+            // 与歌词区的间距由外层 layoutMetrics 的 bottomGap 弹性控制，这里不再放无限 Spacer
             progressBlock
                 .padding(.horizontal, 16)
 
@@ -652,8 +721,8 @@ struct PlayerView: View {
 
             bottomBar
                 .padding(.top, 12)
-                // 对齐 Apple Music：底栏按钮整体高于屏幕底部约 58pt，给 Home Indicator 留出呼吸空间。
-                .padding(.bottom, 58)
+                // 底栏按钮整体高于屏幕底部：Home Indicator 安全区 + 24pt 呼吸空间（最小 24pt）
+                .padding(.bottom, max(24, bottomSafeAreaInset + 24))
         }
     }
 
@@ -1074,6 +1143,11 @@ struct TrackCover: View {
         track.imageURL ?? fetchedURL
     }
 
+    /// 任务 key 同时包含封面地址：同一首歌后补到 imageURL（占位→真实播放、换源补全）时也要重新加载
+    private var coverTaskID: String {
+        "\(track.id)|\(track.imageURL?.absoluteString ?? "")|\(track.localCoverURL?.path ?? "")"
+    }
+
     var body: some View {
         Group {
             if let image = resolvedImage {
@@ -1086,8 +1160,8 @@ struct TrackCover: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: track.id) {
-            // 切歌时先清空上一首的封面状态，否则会一直显示上一张图
+        .task(id: coverTaskID) {
+            // 切歌或封面地址变化时先清空上一首的封面状态，否则会一直显示上一张图
             loadedImage = nil
             fetchedURL = nil
 
