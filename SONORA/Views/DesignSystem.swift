@@ -33,21 +33,6 @@ enum AM {
     }
 }
 
-/// Apple Music 风格的分组标题
-struct AMSectionHeader: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 22, weight: .bold))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, AM.screenPadding)
-            .padding(.top, 18)
-            .padding(.bottom, 8)
-            .textCase(nil)
-    }
-}
-
 /// Apple Music 风格的细分割线
 struct AMHairline: View {
     var body: some View {
@@ -142,6 +127,74 @@ struct AMPlayShuffleBar: View {
     }
 }
 
+// MARK: - 通用玻璃圆形按钮 / 2×2 封面拼贴
+
+/// 列表页头部的液态玻璃圆形图标按钮（随机播放等）
+struct AMCircleIconButton: View {
+    let systemImage: String
+    var size: CGFloat = 52
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+    }
+}
+
+/// 2×2 封面拼贴：不足 4 首时用已有封面补齐；空列表显示占位图标，避免越界
+struct AMCollageCover: View {
+    let tracks: [MusicTrack]
+    var emptyIcon: String = "music.note.list"
+
+    private var padded: [MusicTrack] {
+        var list = tracks
+        while list.count < 4, let last = list.last ?? tracks.first {
+            list.append(last)
+        }
+        return Array(list.prefix(4))
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let side = (proxy.size.width - 2) / 2
+            let items = padded
+            if items.count == 4 {
+                VStack(spacing: 2) {
+                    HStack(spacing: 2) {
+                        cell(items[0], side: side)
+                        cell(items[1], side: side)
+                    }
+                    HStack(spacing: 2) {
+                        cell(items[2], side: side)
+                        cell(items[3], side: side)
+                    }
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(uiColor: .tertiarySystemFill))
+                    .overlay {
+                        Image(systemName: emptyIcon)
+                            .font(.system(size: 48, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+            }
+        }
+    }
+
+    private func cell(_ track: MusicTrack, side: CGFloat) -> some View {
+        TrackCover(track: track, size: side, cornerRadius: 0)
+            .frame(width: side, height: side)
+            .clipped()
+    }
+}
+
 // MARK: - 批量下载
 
 /// 列表页统一的「批量下载」按钮：确认提示、入队、下载中 / 已全部下载置灰、全部已下载提示。
@@ -163,17 +216,18 @@ struct BatchDownloadButton: View {
     }
 
     private var isDownloading: Bool {
-        isEnqueuing || tracks.contains { downloads.isDownloading($0) }
+        isEnqueuing || downloads.isDownloading(anyOf: tracks)
     }
 
     var body: some View {
         let downloading = isDownloading
+        let downloadedAll = allDownloaded
         Button {
             handleTap()
         } label: {
-            Image(systemName: allDownloaded ? "arrow.down.circle.fill" : "arrow.down")
+            Image(systemName: downloadedAll ? "arrow.down.circle.fill" : "arrow.down")
                 .font(.system(size: iconFontSize, weight: .semibold))
-                .foregroundStyle(downloading || allDownloaded ? Color.secondary : Color.primary)
+                .foregroundStyle(downloading || downloadedAll ? Color.secondary : Color.primary)
                 .frame(width: size, height: size)
                 .contentShape(Circle())
         }
@@ -181,7 +235,7 @@ struct BatchDownloadButton: View {
         .glassEffect(.regular.interactive(), in: Circle())
         .opacity(downloading ? 0.55 : 1)
         .disabled(downloading)
-        .accessibilityLabel(allDownloaded ? "已全部下载" : (downloading ? "正在下载" : "下载全部"))
+        .accessibilityLabel(downloadedAll ? "已全部下载" : (downloading ? "正在下载" : "下载全部"))
     }
 
     private func handleTap() {

@@ -94,10 +94,6 @@ final class LXSourceRuntime: @unchecked Sendable {
                     continuation.resume(throwing: AppError.message("音源已释放"))
                     return
                 }
-                if let info = self.initInfo {
-                    continuation.resume(returning: info)
-                    return
-                }
                 self.stateLock.lock()
                 let dead = self.isDead
                 let busy = self.loadContinuation != nil
@@ -107,6 +103,10 @@ final class LXSourceRuntime: @unchecked Sendable {
                 self.stateLock.unlock()
                 if dead {
                     continuation.resume(throwing: AppError.message("音源无响应，请重新加载音源"))
+                    return
+                }
+                if let info = self.initInfo {
+                    continuation.resume(returning: info)
                     return
                 }
                 if busy {
@@ -411,7 +411,9 @@ final class LXSourceRuntime: @unchecked Sendable {
             if let data = data as? [String: Any], let requestKey = data["requestKey"] as? String {
                 stateLock.lock()
                 let task = urlTasks.removeValue(forKey: requestKey)
+                let timeout = requestTimeouts.removeValue(forKey: requestKey)
                 stateLock.unlock()
+                timeout?.cancel()
                 task?.cancel()
             }
         case "showUpdateAlert":
@@ -622,10 +624,24 @@ final class LXSourceRuntime: @unchecked Sendable {
     // MARK: - Crypto
 
     private static func aesEncrypt(dataB64: String, keyB64: String, ivB64: String, mode: String) -> String {
-        guard let data = Data(base64Encoded: dataB64),
-              let key = Data(base64Encoded: keyB64) else { return "" }
-        let iv = Data(base64Encoded: ivB64) ?? Data()
+        guard let data = Data(base64Encoded: dataB64), !data.isEmpty,
+              let key = Data(base64Encoded: keyB64),
+              key.count == kCCKeySizeAES128 || key.count == kCCKeySizeAES192 || key.count == kCCKeySizeAES256 else {
+            return ""
+        }
         let ecb = mode == "AES"
+        let iv: Data
+        if ecb {
+            // 与 LX API 约定一致：'AES' 表示 AES-ECB + NoPadding，输入必须整块对齐
+            guard data.count % kCCBlockSizeAES128 == 0 else { return "" }
+            iv = Data()
+        } else {
+            // CBC 必须提供 16 字节 IV，否则 CCCrypt 行为未定义
+            guard let decodedIV = Data(base64Encoded: ivB64), decodedIV.count == kCCBlockSizeAES128 else {
+                return ""
+            }
+            iv = decodedIV
+        }
         var output = Data(count: data.count + kCCBlockSizeAES128)
         let outputCount = output.count
         var moved = 0

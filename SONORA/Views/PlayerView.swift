@@ -4,98 +4,6 @@ import CoreImage
 import MediaPlayer
 import AVKit
 
-struct MiniPlayerBar: View {
-    @EnvironmentObject private var player: PlayerEngine
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
-    let track: MusicTrack
-    var namespace: Namespace.ID? = nil
-    @Binding var showPlayer: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            cover
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(track.name)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                Text(track.singer)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { showPlayer = true }
-
-            Spacer(minLength: 8)
-
-            // 空间不足时（分屏、横屏等）自动收起「下一首」，只保留播放/暂停
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
-                    playPauseButton
-                    nextButton
-                }
-                playPauseButton
-            }
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 6)
-        .frame(height: 54)
-        .background(
-            .regularMaterial,
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .overlay(alignment: .bottom) {
-            // 播放进度：贴在卡片底部的细线，不参与布局
-            GeometryReader { proxy in
-                Capsule()
-                    .fill(AM.accent.opacity(0.9))
-                    .frame(width: max(0, proxy.size.width * player.progress), height: 2)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .allowsHitTesting(false)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onTapGesture { showPlayer = true }
-        .padding(.horizontal, 10)
-    }
-
-    private var playPauseButton: some View {
-        Button {
-            player.toggle()
-        } label: {
-            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 19, weight: .medium))
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var nextButton: some View {
-        Button {
-            Task { await coordinator.next() }
-        } label: {
-            Image(systemName: "forward.fill")
-                .font(.system(size: 17, weight: .medium))
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private var cover: some View {
-        let image = TrackCover(track: track, size: AM.miniCoverSize, cornerRadius: AM.coverCorner)
-        if let namespace {
-            image.matchedGeometryEffect(id: "nowPlayingCover", in: namespace, isSource: !showPlayer)
-        } else {
-            image
-        }
-    }
-}
-
 /// 播放页控件按压反馈：按下轻微缩小（Apple Music 手感）
 struct PlayerPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -267,15 +175,6 @@ struct PlayerView: View {
         )
         // 全局提示统一由根 ContentView 的 TipOverlay 渲染（位于播放页 overlay 之上）：
         // 播放页内再挂一层会导致同一条提示同时渲染两次。
-        .overlay(alignment: .top) {
-            if let message = coordinator.transientMessage {
-                PlaybackToastBanner(message: message)
-                    .padding(.top, 46)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(.easeInOut(duration: 0.22), value: coordinator.transientMessage)
         .statusBarHidden(false)
         .onChange(of: isPresented) { _, presented in
             let token = UUID()
@@ -869,22 +768,39 @@ struct PlayerView: View {
 private struct PlayerProgressBlock: View {
     @ObservedObject var progress: PlayerProgress
     @ObservedObject var player: PlayerEngine
+    /// 拖动中的本地进度：拖动期间不被周期进度回调覆盖，松手后才真正 seek 一次
+    @State private var dragFraction: Double?
+
+    private var displayedFraction: Double {
+        dragFraction ?? progress.fraction
+    }
 
     var body: some View {
         VStack(spacing: 4) {
-            Slider(value: Binding(
-                get: { progress.fraction },
-                set: { player.seek(to: $0) }
-            ), in: 0...1)
+            Slider(
+                value: Binding(
+                    get: { displayedFraction },
+                    set: { dragFraction = $0 }
+                ),
+                in: 0...1,
+                onEditingChanged: { editing in
+                    if editing {
+                        if dragFraction == nil { dragFraction = progress.fraction }
+                    } else if let fraction = dragFraction {
+                        dragFraction = nil
+                        player.seek(to: fraction)
+                    }
+                }
+            )
             .tint(.primary)
             .disabled(player.duration <= 0)
 
             // 左侧已播时间 / 中间音质与来源徽章 / 右侧剩余时间，同一行对齐
             ZStack {
                 HStack {
-                    Text(Self.timeString(progress.fraction * player.duration))
+                    Text(Self.timeString(displayedFraction * player.duration))
                     Spacer()
-                    Text(Self.remainingString(progress: progress.fraction, duration: player.duration))
+                    Text(Self.remainingString(progress: displayedFraction, duration: player.duration))
                 }
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -1031,8 +947,9 @@ private struct VolumeViewHost: UIViewRepresentable {
 struct AirPlayRouteButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
-        view.tintColor = .white
-        view.activeTintColor = .white
+        // 跟随系统明暗模式：播放页背景是模糊封面（浅色封面时接近白色），固定白色图标会看不清
+        view.tintColor = .label
+        view.activeTintColor = .systemBlue
         view.prioritizesVideoDevices = false
         return view
     }
@@ -1062,7 +979,7 @@ final class CoverImageStore {
     static let shared = CoverImageStore()
     private let cache = NSCache<NSURL, UIImage>()
     private let localCache = NSCache<NSString, UIImage>()
-    private var inflight: [URL: Task<UIImage?, Never>] = [:]
+    private var inflight: [URL: (token: UUID, task: Task<UIImage?, Never>)] = [:]
 
     private init() {
         // 同时限制张数和像素总大小，避免长列表浏览后封面常驻内存
@@ -1085,6 +1002,14 @@ final class CoverImageStore {
         cache.setObject(image, forKey: url as NSURL, cost: cost(of: image))
     }
 
+    /// 清空内存封面（设置页「清除缓存」调用）；磁盘缓存由 CoverDiskCache 单独管理
+    func clearMemory() {
+        inflight.values.forEach { $0.task.cancel() }
+        inflight.removeAll()
+        cache.removeAllObjects()
+        localCache.removeAllObjects()
+    }
+
     /// 本地封面异步读取 + 解码，避免列表滚动时在 body 里同步读盘
     func loadLocal(at path: String) async -> UIImage? {
         let key = path as NSString
@@ -1102,28 +1027,44 @@ final class CoverImageStore {
     func load(_ url: URL) async -> UIImage? {
         if let cached = cached(url) { return cached }
         // 同一张封面被列表/迷你播放器/播放页同时请求时合并为一次下载
-        if let task = inflight[url] { return await task.value }
+        if let entry = inflight[url] { return await entry.task.value }
+        let token = UUID()
         let task = Task { [weak self] in
             await self?.fetch(url) ?? nil
         }
-        inflight[url] = task
+        inflight[url] = (token, task)
         let image = await task.value
-        inflight.removeValue(forKey: url)
+        // 只清理自己登记的那次请求：期间可能已被 clearMemory 清掉并重新发起
+        if inflight[url]?.token == token {
+            inflight.removeValue(forKey: url)
+        }
         return image
     }
 
     private func fetch(_ url: URL) async -> UIImage? {
+        let diskKey = CoverDiskCache.key(for: url)
+        // 先查磁盘缓存：上次启动或浏览留下的封面直接复用，不再请求网络
+        if let data = await CoverDiskCache.shared.data(for: diskKey),
+           let raw = UIImage(data: data) {
+            let image = await raw.byPreparingForDisplay() ?? raw
+            store(image, for: url)
+            DebugLog.write("[CACHE] cover hit disk \(url.host ?? "-")")
+            return image
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         // 部分平台的封面需要 Referer / UA 才允许访问
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await LimitedHTTP.data(request, maxBytes: 20 * 1024 * 1024, session: LimitedHTTP.ephemeral),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let raw = UIImage(data: data) else {
             DebugLog.write("[COVER] load failed \(url.host ?? "-")\(url.path)")
             return nil
         }
+        // 写入磁盘缓存（异步、容量受限），下次启动仍可命中
+        await CoverDiskCache.shared.store(data, for: diskKey)
+        DebugLog.write("[CACHE] cover stored disk \(url.host ?? "-")")
         // 后台解码位图，避免首次显示时在主线程解码
         let image = await raw.byPreparingForDisplay() ?? raw
         store(image, for: url)
@@ -1140,12 +1081,12 @@ struct TrackCover: View {
     @State private var loadedImage: UIImage?
 
     private var displayURL: URL? {
-        track.imageURL ?? fetchedURL
+        track.displayImageURL ?? fetchedURL
     }
 
     /// 任务 key 同时包含封面地址：同一首歌后补到 imageURL（占位→真实播放、换源补全）时也要重新加载
     private var coverTaskID: String {
-        "\(track.id)|\(track.imageURL?.absoluteString ?? "")|\(track.localCoverURL?.path ?? "")"
+        "\(track.id)|\(track.displayImageURL?.absoluteString ?? "")|\(track.localCoverURL?.path ?? "")"
     }
 
     var body: some View {
@@ -1165,12 +1106,11 @@ struct TrackCover: View {
             loadedImage = nil
             fetchedURL = nil
 
-            // 本地下载封面：异步读盘解码，命中内存缓存时瞬时出图
-            if let local = track.localCoverURL {
-                if let image = await CoverImageStore.shared.loadLocal(at: local.path) {
-                    guard !Task.isCancelled else { return }
-                    loadedImage = image
-                }
+            // 本地下载封面：异步读盘解码，命中内存缓存时瞬时出图；读取失败时继续尝试网络封面
+            if let local = track.localCoverURL,
+               let image = await CoverImageStore.shared.loadLocal(at: local.path) {
+                guard !Task.isCancelled else { return }
+                loadedImage = image
                 return
             }
             if let url = displayURL {

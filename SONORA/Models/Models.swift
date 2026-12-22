@@ -77,6 +77,25 @@ struct MusicTrack: Identifiable {
         albumName.isEmpty ? singer : "\(singer) · \(albumName)"
     }
 
+    /// 展示用封面地址：网易云部分接口返回的是原图（实测单张可达数 MB），
+    /// 追加 param 让 CDN 返回缩放后的图片，降低流量、解码内存和磁盘缓存占用。
+    var displayImageURL: URL? {
+        guard let imageURL else { return nil }
+        guard platform == .wy,
+              var components = URLComponents(url: imageURL, resolvingAgainstBaseURL: false),
+              !(components.queryItems ?? []).contains(where: { $0.name == "param" }) else {
+            return imageURL
+        }
+        components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "param", value: "800y800")]
+        return components.url ?? imageURL
+    }
+
+    func withImageURL(_ url: URL?) -> MusicTrack {
+        var copy = self
+        copy.imageURL = url
+        return copy
+    }
+
     var duration: TimeInterval {
         if let value = payload["_interval"] as? NSNumber {
             return value.doubleValue
@@ -104,6 +123,67 @@ struct MusicTrack: Identifiable {
         }
         if options.contains(preferred) { return preferred }
         return options.max(by: { $0.rank < $1.rank }) ?? .k128
+    }
+}
+
+/// 跨音源兜底（播放 / 下载）共用的候选匹配与排序规则
+enum FallbackTrackMatcher {
+    /// 换源优先级：网易云 / QQ 音乐优先，其余排后
+    static let platformPriority: [MusicPlatform] = [.wy, .tx, .kg, .kw, .mg]
+
+    static func normalized(_ text: String) -> String {
+        let allowed = CharacterSet.alphanumerics
+        return String(text.lowercased().unicodeScalars.filter { allowed.contains($0) })
+    }
+
+    /// 只接受「同一版本」：歌名必须一致或互相包含，且歌手要能对上，
+    /// 否则宁可不换源，也不要把 Cover / Live / 翻唱当成原版
+    static func rank(_ tracks: [MusicTrack], original: MusicTrack) -> [MusicTrack] {
+        let targetName = normalized(original.name)
+        let targetSinger = normalized(original.singer)
+        guard !targetName.isEmpty else { return [] }
+
+        return tracks.compactMap { candidate -> (MusicTrack, Int)? in
+            let name = normalized(candidate.name)
+            guard !name.isEmpty else { return nil }
+
+            let singer = normalized(candidate.singer)
+            var singerScore = 0
+            var singerMatched = false
+            if !targetSinger.isEmpty, !singer.isEmpty {
+                if singer == targetSinger {
+                    singerScore = 30
+                    singerMatched = true
+                } else if singer.contains(targetSinger) || targetSinger.contains(singer) {
+                    singerScore = 15
+                    singerMatched = true
+                }
+            }
+
+            // 原唱已知时，歌手对不上的一律不认，避免把别人的翻唱当成同一首
+            if !targetSinger.isEmpty {
+                guard singerMatched else { return nil }
+            }
+
+            var score = 0
+            if name == targetName {
+                score += 100
+            } else if name.contains(targetName) || targetName.contains(name) {
+                score += 40
+            } else {
+                return nil
+            }
+
+            score += singerScore
+
+            let delta = abs(candidate.duration - original.duration)
+            if delta > 0, delta <= 5 { score += 10 }
+            else if delta > 60 { score -= 10 }
+
+            return (candidate, score)
+        }
+        .sorted { $0.1 > $1.1 }
+        .map(\.0)
     }
 }
 
@@ -215,19 +295,83 @@ enum DebugHooks {
 }
 
 enum DebugLog {
+    /// 串行队列：后台任务、网络回调、主线程都可能写日志，避免并发 seek/write 互相覆盖
+    private static let queue = DispatchQueue(label: "com.owen.SONORA.debuglog", qos: .utility)
+    private static let maxBytes = 2 * 1024 * 1024
+
     static func write(_ text: String) {
         #if DEBUG
-        guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        let url = directory.appendingPathComponent("lx-debug.log")
         let line = "\(Date().timeIntervalSince1970) \(text)\n"
-        if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
-        } else {
-            try? line.write(to: url, atomically: true, encoding: .utf8)
+        queue.async {
+            guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+            let url = directory.appendingPathComponent("lx-debug.log")
+            let fm = FileManager.default
+            // 日志超过 2MB 时只保留后一半，避免无限增长
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value, size > Int64(maxBytes),
+               let data = try? Data(contentsOf: url), data.count > maxBytes / 2 {
+                try? data.suffix(maxBytes / 2).write(to: url, options: [.atomic])
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data(line.utf8))
+            } else {
+                try? Data(line.utf8).write(to: url, options: [.atomic])
+            }
         }
         #endif
+    }
+}
+
+/// 损坏的持久化文件备份：解码失败时先保留原文件，避免下一次保存直接覆盖导致数据无法找回。
+func backupCorruptFile(at url: URL, fileManager: FileManager = .default) {
+    guard fileManager.fileExists(atPath: url.path) else { return }
+    let backup = url.appendingPathExtension("corrupt")
+    try? fileManager.removeItem(at: backup)
+    try? fileManager.moveItem(at: url, to: backup)
+}
+
+/// 带大小上限的流式 HTTP 读取，避免异常大响应（封面 / 图片）占满内存。
+enum LimitedHTTP {
+    /// 不使用 URLCache 的会话：封面等图片统一由 CoverDiskCache 管理磁盘缓存，避免同一份数据在系统缓存里再存一遍
+    static let ephemeral: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 30
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+
+    static func data(_ request: URLRequest, maxBytes: Int, session: URLSession = .shared) async throws -> (Data, URLResponse) {
+        var request = request
+        if request.timeoutInterval <= 0 { request.timeoutInterval = 15 }
+        let (bytes, response) = try await session.bytes(for: request)
+        if let http = response as? HTTPURLResponse, http.expectedContentLength > Int64(maxBytes) {
+            throw AppError.message("响应内容过大")
+        }
+        var data = Data()
+        data.reserveCapacity(min(maxBytes, 256 * 1024))
+        // 每字节直接 append 到 Data 开销较大，先按 64KB 批量收集再合并
+        var chunk: [UInt8] = []
+        chunk.reserveCapacity(64 * 1024)
+        for try await byte in bytes {
+            chunk.append(byte)
+            if chunk.count >= 64 * 1024 {
+                if data.count + chunk.count > maxBytes {
+                    throw AppError.message("响应内容过大")
+                }
+                data.append(contentsOf: chunk)
+                chunk.removeAll(keepingCapacity: true)
+            }
+        }
+        if !chunk.isEmpty {
+            if data.count + chunk.count > maxBytes {
+                throw AppError.message("响应内容过大")
+            }
+            data.append(contentsOf: chunk)
+        }
+        return (data, response)
     }
 }
 
@@ -250,6 +394,8 @@ struct DownloadRecord: Codable, Identifiable, Equatable {
     var downloadedAt: Date
     /// 下载完成后是否已把标题/封面/歌词写入音频文件；旧记录为 nil。
     var metadataEmbedded: Bool? = nil
+    /// 实际下载成功的音源平台（原平台下载失败自动换源时与 platform 不同）；旧记录为 nil。
+    var sourcePlatform: String? = nil
 
     var musicTrack: MusicTrack {
         let payload: [String: Any] = [
@@ -325,31 +471,70 @@ struct DownloadHistoryEntry: Codable, Identifiable, Equatable {
     }
 }
 
-/// 下载进度与落盘：URLSession 的 delegate 方式是唯一能稳定拿到进度的途径
-final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
-    private let destination: URL
-    private let expectedBytes: Int64
-    /// 单文件大小上限：超过后立即取消，避免异常/无限流占满磁盘
-    private let maxBytes: Int64
-    private let onProgress: (Double) -> Void
-    private let onComplete: (Result<(URL, URLResponse?), Error>) -> Void
-    private var lastValue: Double = -1
-    private var finished = false
-    private var exceededLimit = false
+/// 可序列化的曲目快照：后台下载任务随 App 被系统回收后，用于恢复收尾（封面/元数据/记录）
+struct MusicTrackSnapshot: Codable {
+    let platform: String
+    let songmid: String
+    let name: String
+    let singer: String
+    let albumName: String
+    let albumId: String
+    let interval: String
+    let imageURL: String?
+    let payloadJSON: Data?
 
-    init(
-        destination: URL,
-        expectedBytes: Int64,
-        maxBytes: Int64 = 0,
-        onProgress: @escaping (Double) -> Void,
-        onComplete: @escaping (Result<(URL, URLResponse?), Error>) -> Void
-    ) {
-        self.destination = destination
-        self.expectedBytes = expectedBytes
-        self.maxBytes = maxBytes
-        self.onProgress = onProgress
-        self.onComplete = onComplete
+    init(_ track: MusicTrack) {
+        platform = track.platform.rawValue
+        songmid = track.songmid
+        name = track.name
+        singer = track.singer
+        albumName = track.albumName
+        albumId = track.albumId
+        interval = track.interval
+        imageURL = track.imageURL?.absoluteString
+        payloadJSON = try? JSONSerialization.data(withJSONObject: track.payload)
     }
+
+    var musicTrack: MusicTrack? {
+        guard let platform = MusicPlatform(rawValue: platform) else { return nil }
+        var payload: [String: Any] = [:]
+        if let payloadJSON,
+           let object = try? JSONSerialization.jsonObject(with: payloadJSON),
+           let dict = object as? [String: Any] {
+            payload = dict
+        }
+        return MusicTrack(
+            platform: platform,
+            songmid: songmid,
+            name: name,
+            singer: singer,
+            albumName: albumName,
+            albumId: albumId,
+            interval: interval,
+            imageURL: imageURL.flatMap(URL.init(string:)),
+            payload: payload
+        )
+    }
+}
+
+/// 后台下载任务描述：在 task.resume() 前按 taskIdentifier 落盘，
+/// 这样即使 App 在后台被系统回收，重启后收到 URLSession 回调仍能完成校验、换源、封面与元数据写入。
+struct BackgroundDownloadJob: Codable {
+    let trackID: String
+    /// 期望的最终文件名（下载中先落到 "<destinationName>.download" 临时文件）
+    let destinationName: String
+    let expectedBytes: Int64
+    let maxBytes: Int64
+    let original: MusicTrackSnapshot
+    let used: MusicTrackSnapshot
+    let quality: String
+    let createdAt: Date
+}
+
+/// 后台 URLSession 的统一 delegate：回调在后台队列，统一切回主线程交给 DownloadManager。
+/// didFinishDownloadingTo 返回前必须把系统临时文件移走，否则系统会删除它。
+final class BackgroundDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    weak var manager: DownloadManager?
 
     func urlSession(
         _ session: URLSession,
@@ -358,45 +543,53 @@ final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        // 很多 CDN 是 chunked 传输、没有 Content-Length，用时长×码率估算总量
-        if maxBytes > 0, totalBytesWritten > maxBytes {
-            exceededLimit = true
-            downloadTask.cancel()
-            return
+        let identifier = downloadTask.taskIdentifier
+        Task { @MainActor [weak self] in
+            self?.manager?.handleBackgroundProgress(
+                taskIdentifier: identifier,
+                totalBytesWritten: totalBytesWritten,
+                totalBytesExpectedToWrite: totalBytesExpectedToWrite
+            )
         }
-        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedBytes
-        guard total > 0 else { return }
-        let value = min(max(Double(totalBytesWritten) / Double(total), 0), 0.99)
-        guard value - lastValue >= 0.02 else { return }
-        lastValue = value
-        onProgress(value)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard !finished else { return }
-        finished = true
-        if exceededLimit {
-            onComplete(.failure(AppError.message("下载文件过大，已取消")))
-            return
-        }
-        do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try? FileManager.default.removeItem(at: destination)
+        let identifier = downloadTask.taskIdentifier
+        let response = downloadTask.response
+        let result: Result<URL, Error>
+        if let name = downloadTask.taskDescription, !name.isEmpty {
+            let fm = FileManager.default
+            let dir = AppStoragePaths.directory(named: "LXMusicDownloads", fileManager: fm)
+            let temp = dir.appendingPathComponent("\(name).download")
+            do {
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                if fm.fileExists(atPath: temp.path) {
+                    try? fm.removeItem(at: temp)
+                }
+                try fm.moveItem(at: location, to: temp)
+                result = .success(temp)
+            } catch {
+                result = .failure(error)
             }
-            try FileManager.default.moveItem(at: location, to: destination)
-            onComplete(.success((destination, downloadTask.response)))
-        } catch {
-            onComplete(.failure(error))
+        } else {
+            result = .failure(AppError.message("下载任务信息丢失"))
+        }
+        Task { @MainActor [weak self] in
+            self?.manager?.handleBackgroundFinished(taskIdentifier: identifier, result: result, response: response)
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error, !finished else { return }
-        finished = true
-        if exceededLimit {
-            onComplete(.failure(AppError.message("下载文件过大，已取消")))
-        } else {
-            onComplete(.failure(error))
+        guard let error else { return }
+        let identifier = task.taskIdentifier
+        Task { @MainActor [weak self] in
+            self?.manager?.handleBackgroundFailed(taskIdentifier: identifier, error: error)
+        }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        Task { @MainActor [weak self] in
+            self?.manager?.handleBackgroundEventsFinished()
         }
     }
 }
@@ -830,7 +1023,7 @@ enum AudioMetadataEmbedder {
     // MARK: - MP3 / ID3v2.3
 
     /// 保留已有 ID3v2 标签中除目标字段外的帧（v2.3 原样保留；v2.4 转写为 v2.3 帧头）。
-    private static func preserveID3Frames(_ tag: Data, version: Int, flags: UInt8) -> Data {
+    private static func preserveID3Frames(_ tag: Data, version: Int, flags: UInt8, replacedIDs: Set<String>) -> Data {
         var offset = 0
         if flags & 0x40 != 0 {
             guard offset + 4 <= tag.count else { return Data() }
@@ -860,7 +1053,7 @@ enum AudioMetadataEmbedder {
             let flag1 = tag[offset + 9]
             let payload = tag.subdata(in: (offset + 10)..<(offset + 10 + size))
             offset += 10 + size
-            if replacedID3FrameIDs.contains(id) { continue }
+            if replacedIDs.contains(id) { continue }
             if version == 3 {
                 var frame = Data(idBytes)
                 frame.append(be32(size))
@@ -880,7 +1073,8 @@ enum AudioMetadataEmbedder {
         return output
     }
 
-    private static let replacedID3FrameIDs: Set<String> = ["TIT2", "TPE1", "TALB", "APIC", "USLT"]
+    /// 旧 ID3 标签最多保留 4MB 的帧，异常巨大的标签直接丢弃，避免一次性读入内存
+    private static let maxPreservedID3TagSize = 4 * 1024 * 1024
 
     private static func embedMP3(
         source: URL,
@@ -896,6 +1090,19 @@ enum AudioMetadataEmbedder {
         let fileSize = try input.seekToEnd()
         try input.seek(toOffset: 0)
         let head = try input.read(upToCount: 10) ?? Data()
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAlbum = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLyrics = lyrics?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasCover = !(coverData?.isEmpty ?? true)
+        // 只替换本次真正有新值的字段；未提供的字段保留旧标签中的原始帧
+        var replacedIDs: Set<String> = []
+        if !cleanTitle.isEmpty { replacedIDs.insert("TIT2") }
+        if !cleanArtist.isEmpty { replacedIDs.insert("TPE1") }
+        if !cleanAlbum.isEmpty { replacedIDs.insert("TALB") }
+        if hasCover { replacedIDs.insert("APIC") }
+        if !cleanLyrics.isEmpty { replacedIDs.insert("USLT") }
+
         var audioOffset: UInt64 = 0
         var preservedFrames = Data()
         if head.count >= 10, head[0] == 0x49, head[1] == 0x44, head[2] == 0x33 {
@@ -906,23 +1113,26 @@ enum AudioMetadataEmbedder {
             let totalTag = 10 + tagSize + (hasFooter ? 10 : 0)
             audioOffset = UInt64(min(totalTag, Int(fileSize)))
             let unsync = (flags & 0x80) != 0
-            if (version == 3 || version == 4), !unsync, tagSize > 0 {
+            if (version == 3 || version == 4), !unsync, tagSize > 0,
+               tagSize <= maxPreservedID3TagSize {
                 let tagData = try input.read(upToCount: tagSize) ?? Data()
-                preservedFrames = preserveID3Frames(tagData, version: version, flags: flags)
+                preservedFrames = preserveID3Frames(tagData, version: version, flags: flags, replacedIDs: replacedIDs)
+            } else if tagSize > maxPreservedID3TagSize {
+                DebugLog.write("[META] skip oversized ID3 tag \(tagSize) bytes")
             }
         }
 
         var frames = Data()
-        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            frames.append(id3Frame("TIT2", payload: Data([0x01]) + utf16(title)))
+        if !cleanTitle.isEmpty {
+            frames.append(id3Frame("TIT2", payload: Data([0x01]) + utf16(cleanTitle)))
         }
-        if !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            frames.append(id3Frame("TPE1", payload: Data([0x01]) + utf16(artist)))
+        if !cleanArtist.isEmpty {
+            frames.append(id3Frame("TPE1", payload: Data([0x01]) + utf16(cleanArtist)))
         }
-        if !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            frames.append(id3Frame("TALB", payload: Data([0x01]) + utf16(album)))
+        if !cleanAlbum.isEmpty {
+            frames.append(id3Frame("TALB", payload: Data([0x01]) + utf16(cleanAlbum)))
         }
-        if let coverData, !coverData.isEmpty {
+        if let coverData, hasCover {
             let mime = imageMimeType(coverData)
             var payload = Data([0x00])
             payload.append(Data(mime.utf8))
@@ -932,11 +1142,11 @@ enum AudioMetadataEmbedder {
             payload.append(coverData)
             frames.append(id3Frame("APIC", payload: payload))
         }
-        if let lyrics = lyrics?.trimmingCharacters(in: .whitespacesAndNewlines), !lyrics.isEmpty {
+        if !cleanLyrics.isEmpty {
             var payload = Data([0x01])
             payload.append(Data("chi".utf8))
             payload.append(Data([0x00, 0x00]))
-            payload.append(utf16(lyrics))
+            payload.append(utf16(cleanLyrics))
             frames.append(id3Frame("USLT", payload: payload))
         }
         frames.append(preservedFrames)
@@ -1020,22 +1230,35 @@ enum AudioMetadataEmbedder {
         let audioOffset = try input.offset()
 
         let originalComment = blocks.first(where: { $0.type == 4 })?.data
-        var comments: [String]? = []
-        var commentBlockInvalid = false
+        var comments: [String] = []
         if let originalComment {
-            comments = parseVorbisComments(originalComment)
-            if comments == nil { commentBlockInvalid = true }
-        }
-        let replaced: Set<String> = ["TITLE", "ARTIST", "ALBUM", "LYRICS", "UNSYNCEDLYRICS", "METADATA_BLOCK_PICTURE"]
-        var newComments = (comments ?? []).filter { comment in
-            guard let eq = comment.firstIndex(of: "=") else { return true }
-            let key = String(comment[..<eq]).uppercased()
-            return !replaced.contains(key)
+            if let parsed = parseVorbisComments(originalComment) {
+                comments = parsed
+            } else {
+                // 旧评论块结构损坏：丢弃损坏块并写入新元数据，避免标题/歌手/专辑/歌词全部丢失
+                DebugLog.write("[META] FLAC vorbis comment block invalid, rebuilding")
+            }
         }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAlbum = album.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanLyrics = lyrics?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasCover = !(coverData?.isEmpty ?? true)
+        // 只替换本次真正有新值的字段；未提供的字段保留原有评论/封面
+        var replaced: Set<String> = []
+        if !cleanTitle.isEmpty { replaced.insert("TITLE") }
+        if !cleanArtist.isEmpty { replaced.insert("ARTIST") }
+        if !cleanAlbum.isEmpty { replaced.insert("ALBUM") }
+        if !cleanLyrics.isEmpty {
+            replaced.insert("LYRICS")
+            replaced.insert("UNSYNCEDLYRICS")
+        }
+        if hasCover { replaced.insert("METADATA_BLOCK_PICTURE") }
+        var newComments = comments.filter { comment in
+            guard let eq = comment.firstIndex(of: "=") else { return true }
+            let key = String(comment[..<eq]).uppercased()
+            return !replaced.contains(key)
+        }
         if !cleanTitle.isEmpty { newComments.append("TITLE=\(cleanTitle)") }
         if !cleanArtist.isEmpty { newComments.append("ARTIST=\(cleanArtist)") }
         if !cleanAlbum.isEmpty { newComments.append("ALBUM=\(cleanAlbum)") }
@@ -1051,20 +1274,15 @@ enum AudioMetadataEmbedder {
         var newBlocks: [(type: UInt8, data: Data)] = []
         for block in blocks {
             if block.type == 4 { continue }
-            if block.type == 6 {
-                // 仅替换 front cover（type 3），保留艺术家/封底等其他图片
+            if block.type == 6, hasCover {
+                // 仅替换 front cover（type 3），保留艺术家/封底等其他图片；没有新封面时原样保留
                 let picType = block.data.count >= 4 ? Int(be32Value(block.data, offset: 0)) : 0
                 if picType == 3 { continue }
             }
             newBlocks.append(block)
         }
-        if commentBlockInvalid, let originalComment {
-            // 旧评论块解析失败：原样保留，避免丢失原有评论
-            newBlocks.append((4, originalComment))
-        } else {
-            newBlocks.append((4, newCommentBlock))
-        }
-        if let coverData, !coverData.isEmpty {
+        newBlocks.append((4, newCommentBlock))
+        if let coverData, hasCover {
             let picture = makeFLACPicture(coverData)
             guard picture.count <= 0xFFFFFF else {
                 throw AppError.message("封面过大，无法写入 FLAC")
@@ -1096,7 +1314,7 @@ enum AudioMetadataEmbedder {
         }
     }
 
-    /// 返回 nil 表示评论块结构损坏（调用方应保留原始块）
+    /// 返回 nil 表示评论块结构损坏（调用方丢弃损坏块并重建）
     private static func parseVorbisComments(_ data: Data) -> [String]? {
         var offset = 0
         func readLE32() -> Int? {
@@ -1179,6 +1397,12 @@ enum AudioMetadataEmbedder {
     }
 }
 
+/// 高频下载进度（0...1）：单独拆出来，避免每 0.2s 的进度刷新带动所有列表页重绘
+@MainActor
+final class DownloadProgressModel: ObservableObject {
+    @Published var fraction: Double = 0
+}
+
 @MainActor
 final class DownloadManager: ObservableObject {
     @Published private(set) var records: [DownloadRecord] = [] {
@@ -1186,29 +1410,168 @@ final class DownloadManager: ObservableObject {
     }
     /// 按 track.id 索引下载记录：列表行判断“已下载/取本地封面”从 O(n) 降为 O(1)
     private var recordIndex: [String: DownloadRecord] = [:]
+    /// 按 platform + songmid 索引：id 规则变化或旧记录 id 不一致时仍能 O(1) 命中
+    private var recordKeyIndex: [String: DownloadRecord] = [:]
     @Published var errorMessage: String?
 
     private let directory: URL
     private let metadataURL: URL
+    private let pendingURL: URL
+    private let backgroundJobsURL: URL
     private let fileManager = FileManager.default
+    /// 后台 URLSession 的固定标识：同一 App 进程内同名 session 只能存在一个
+    private static let backgroundSessionIdentifier = "com.owen.SONORA.download"
+    /// 供 AppDelegate 在 handleEventsForBackgroundURLSession 中找回当前实例
+    static weak var shared: DownloadManager?
+    /// 后台被系统唤醒继续排队下载时用来重新加载音源（由 App 注入）
+    weak var sourceManager: SourceManager?
 
     init() {
         directory = AppStoragePaths.directory(named: "LXMusicDownloads", fileManager: fileManager)
         metadataURL = directory.appendingPathComponent("downloads.json")
         historyURL = directory.appendingPathComponent("history.json")
+        pendingURL = directory.appendingPathComponent("pending.json")
+        backgroundJobsURL = directory.appendingPathComponent("background-jobs.json")
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         load()
-        if let data = try? Data(contentsOf: historyURL),
-           let decoded = try? JSONDecoder().decode([DownloadHistoryEntry].self, from: data) {
-            history = decoded
+        loadHistory()
+        loadPending()
+        loadBackgroundJobs()
+        // 创建后台会话：App 被后台唤醒/重启时，系统会把未完成任务的回调投递到这个 session
+        _ = ensureBackgroundSession()
+        Self.shared = self
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await self?.pruneStaleBackgroundJobs()
+        }
+    }
+
+    private func loadHistory() {
+        if let data = try? Data(contentsOf: historyURL) {
+            do {
+                history = try JSONDecoder().decode([DownloadHistoryEntry].self, from: data)
+            } catch {
+                DebugLog.write("[DL] load history failed \(error.localizedDescription)")
+                backupCorruptFile(at: historyURL, fileManager: fileManager)
+            }
+        }
+    }
+
+    private func loadPending() {
+        guard let data = try? Data(contentsOf: pendingURL) else { return }
+        do {
+            let snapshots = try JSONDecoder().decode([MusicTrackSnapshot].self, from: data)
+            pending = snapshots.compactMap(\.musicTrack)
+        } catch {
+            DebugLog.write("[DL] load pending failed \(error.localizedDescription)")
+            backupCorruptFile(at: pendingURL, fileManager: fileManager)
+        }
+    }
+
+    private func savePending() {
+        do {
+            let data = try JSONEncoder().encode(pending.map { MusicTrackSnapshot($0) })
+            try data.write(to: pendingURL, options: [.atomic])
+        } catch {
+            DebugLog.write("[DL] save pending failed \(error.localizedDescription)")
+        }
+    }
+
+    private func loadBackgroundJobs() {
+        guard let data = try? Data(contentsOf: backgroundJobsURL) else { return }
+        do {
+            let stored = try JSONDecoder().decode([String: BackgroundDownloadJob].self, from: data)
+            let cutoff = Date().addingTimeInterval(-3 * 24 * 3600)
+            var loaded: [Int: BackgroundDownloadJob] = [:]
+            for (key, job) in stored {
+                guard let identifier = Int(key), job.createdAt >= cutoff else { continue }
+                loaded[identifier] = job
+            }
+            backgroundJobs = loaded
+            if loaded.count != stored.count {
+                saveBackgroundJobs()
+            }
+        } catch {
+            DebugLog.write("[DL] load background jobs failed \(error.localizedDescription)")
+            backupCorruptFile(at: backgroundJobsURL, fileManager: fileManager)
+        }
+    }
+
+    private func saveBackgroundJobs() {
+        let stored = Dictionary(uniqueKeysWithValues: backgroundJobs.map { (String($0.key), $0.value) })
+        do {
+            let data = try JSONEncoder().encode(stored)
+            try data.write(to: backgroundJobsURL, options: [.atomic])
+        } catch {
+            DebugLog.write("[DL] save background jobs failed \(error.localizedDescription)")
+        }
+    }
+
+    /// 懒创建后台会话（正常情况下 init 已创建；此处兜底）
+    @MainActor
+    private func ensureBackgroundSession() -> URLSession {
+        if let backgroundSession { return backgroundSession }
+        let configuration = URLSessionConfiguration.background(withIdentifier: Self.backgroundSessionIdentifier)
+        configuration.sessionSendsLaunchEvents = true
+        configuration.isDiscretionary = false
+        configuration.allowsCellularAccess = true
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 3600
+        let delegate = BackgroundDownloadDelegate()
+        delegate.manager = self
+        backgroundDelegate = delegate
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        backgroundSession = session
+        return session
+    }
+
+    /// 清理已被系统取消（例如用户从后台划掉 App）的遗留任务与临时文件。
+    /// 只处理创建超过 5 分钟且不在系统任务列表中的任务，避免误删刚被唤醒、回调尚未投递的任务。
+    private func pruneStaleBackgroundJobs() async {
+        guard let session = backgroundSession else { return }
+        let tasks = await session.allTasks
+        let live = Set(tasks.map(\.taskIdentifier))
+        let cutoff = Date().addingTimeInterval(-5 * 60)
+        let stale = backgroundJobs.filter { identifier, job in
+            !live.contains(identifier) && backgroundContinuations[identifier] == nil && job.createdAt < cutoff
+        }
+        if !stale.isEmpty {
+            for (identifier, job) in stale {
+                backgroundJobs.removeValue(forKey: identifier)
+                try? fileManager.removeItem(at: directory.appendingPathComponent("\(job.destinationName).download"))
+            }
+            saveBackgroundJobs()
+            DebugLog.write("[DL] pruned stale background jobs count=\(stale.count)")
+        }
+        // 清理没有任何后台任务引用的 .download 临时文件
+        let destinations = Set(backgroundJobs.values.map(\.destinationName))
+        if let names = try? fileManager.contentsOfDirectory(atPath: directory.path) {
+            for name in names where name.hasSuffix(".download") {
+                let base = String(name.dropLast(".download".count))
+                if !destinations.contains(base) {
+                    try? fileManager.removeItem(at: directory.appendingPathComponent(name))
+                }
+            }
         }
     }
 
     private func rebuildRecordIndex() {
         recordIndex.removeAll(keepingCapacity: true)
+        recordKeyIndex.removeAll(keepingCapacity: true)
         for record in records {
             recordIndex[record.id] = record
+            recordKeyIndex[Self.recordKey(platform: record.platform, songmid: record.songmid)] = record
         }
+    }
+
+    private static func recordKey(platform: MusicPlatform, songmid: String) -> String {
+        "\(platform.rawValue)|\(songmid)"
+    }
+
+    private static func recordKey(_ track: MusicTrack) -> String {
+        recordKey(platform: track.platform, songmid: track.songmid)
     }
 
     private func matches(_ record: DownloadRecord, _ track: MusicTrack) -> Bool {
@@ -1219,10 +1582,9 @@ final class DownloadManager: ObservableObject {
         lhs.id == rhs.id || (lhs.platform == rhs.platform && lhs.songmid == rhs.songmid)
     }
 
-    /// O(1) 查找下载记录；id 不命中时退回按平台 + songmid 匹配
+    /// O(1) 查找下载记录（id 与 平台+songmid 双索引）
     func record(for track: MusicTrack) -> DownloadRecord? {
-        if let record = recordIndex[track.id] { return record }
-        return records.first { matches($0, track) }
+        recordIndex[track.id] ?? recordKeyIndex[Self.recordKey(track)]
     }
 
     func isDownloaded(_ track: MusicTrack) -> Bool {
@@ -1231,8 +1593,8 @@ final class DownloadManager: ObservableObject {
 
     /// 轻量判断（收藏页等只需 SavedTrack 的场景，避免构造完整 MusicTrack）
     func isDownloaded(saved: SavedTrack) -> Bool {
-        if recordIndex[saved.id] != nil { return true }
-        return records.contains { $0.platform == saved.platform && $0.songmid == saved.songmid }
+        recordIndex[saved.id] != nil
+            || recordKeyIndex[Self.recordKey(platform: saved.platform, songmid: saved.songmid)] != nil
     }
 
     func isDownloading(_ track: MusicTrack) -> Bool {
@@ -1240,15 +1602,20 @@ final class DownloadManager: ObservableObject {
             || pending.contains { matches($0, track) }
     }
 
+    /// 批量判断是否有任意一首正在下载/排队：先构建一次活动集合，避免大列表 O(n·m)
+    func isDownloading(anyOf tracks: [MusicTrack]) -> Bool {
+        guard !tracks.isEmpty else { return false }
+        var active: Set<String> = []
+        if let current = currentTrack { active.insert(Self.recordKey(current)) }
+        for track in pending { active.insert(Self.recordKey(track)) }
+        guard !active.isEmpty else { return false }
+        return tracks.contains { active.contains(Self.recordKey($0)) }
+    }
+
     func isDownloading(saved: SavedTrack) -> Bool {
         if let current = currentTrack,
            current.platform == saved.platform, current.songmid == saved.songmid { return true }
         return pending.contains { $0.platform == saved.platform && $0.songmid == saved.songmid }
-    }
-
-    /// 队列里的进度（0 表示还没开始）
-    func progress(for track: MusicTrack) -> Double {
-        (currentTrack.map { matches($0, track) } ?? false) ? currentProgress : 0
     }
 
     func fileURL(_ record: DownloadRecord) -> URL {
@@ -1302,11 +1669,10 @@ final class DownloadManager: ObservableObject {
         guard fileManager.fileExists(atPath: sourceURL.path) else { return false }
         // ADTS AAC 不支持 ID3 元数据，保持原文件直接分享
         if sourceURL.pathExtension.lowercased() == "aac" { return true }
-        var coverData: Data?
-        if let coverURL = coverURL(record), let data = try? Data(contentsOf: coverURL) {
-            coverData = data
-        } else if let image = await CoverService.shared.image(for: track) {
-            coverData = image.jpegData(compressionQuality: 0.92)
+        let localCoverURL = coverURL(record)
+        var remoteCoverData: Data?
+        if localCoverURL == nil, let image = await CoverService.shared.image(for: track) {
+            remoteCoverData = image.jpegData(compressionQuality: 0.92)
         }
         var lyrics: String?
         do {
@@ -1329,6 +1695,13 @@ final class DownloadManager: ObservableObject {
             let album = record.albumName
             // 写元数据涉及大文件读写，放到后台线程，避免阻塞主线程
             try await Task.detached(priority: .utility) {
+                // 本地封面读盘放到后台线程，避免主线程 IO
+                let coverData: Data?
+                if let localCoverURL, let data = try? Data(contentsOf: localCoverURL), !data.isEmpty {
+                    coverData = data
+                } else {
+                    coverData = remoteCoverData
+                }
                 try AudioMetadataEmbedder.write(
                     source: sourceURL,
                     destination: tempURL,
@@ -1395,8 +1768,10 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var pending: [MusicTrack] = []
     /// 正在下载的歌曲
     @Published private(set) var currentTrack: MusicTrack?
-    /// 当前下载进度 0...1（按已下载字节估算，不追求精确）
-    @Published private(set) var currentProgress: Double = 0
+    /// 当前下载进度 0...1（按已下载字节估算，不追求精确）。
+    /// 由独立的 progressModel 承载：0.2s 一次的进度刷新只重绘真正显示进度的视图，
+    /// 不会让所有观察 DownloadManager 的列表页（歌单、收藏、媒体库、搜索等）跟着重绘。
+    let progressModel = DownloadProgressModel()
     /// 下载进度节流：避免 URLSession 回调过于频繁触发全局视图重绘
     private var lastProgressPublish = Date.distantPast
     /// 下载历史（成功与失败都记录）
@@ -1405,16 +1780,28 @@ final class DownloadManager: ObservableObject {
     private var workerRunning = false
     private var isBackfilling = false
     private var embeddingIDs = Set<String>()
-    /// 必须强引用，否则 session 被释放后收不到 delegate 回调
-    private var activeSession: URLSession?
+    /// 当前队列中正在进行的下载任务（用于取消与超限中止）
     private var activeTask: URLSessionDownloadTask?
     private var cancelledTrackIDs: Set<String> = []
     private var workerSource: SourceManager?
     private let historyURL: URL
+    /// 必须强引用，否则后台 session 被释放后收不到 delegate 回调
+    private var backgroundSession: URLSession?
+    private var backgroundDelegate: BackgroundDownloadDelegate?
+    /// taskIdentifier -> 任务描述（落盘：App 在后台被系统回收后仍可恢复收尾）
+    private var backgroundJobs: [Int: BackgroundDownloadJob] = [:]
+    /// taskIdentifier -> downloadFile 等待中的 continuation
+    private var backgroundContinuations: [Int: CheckedContinuation<(URL, URLResponse?), Error>] = [:]
+    /// 系统通过 handleEventsForBackgroundURLSession 传入的 completionHandler
+    private var backgroundEventCompletion: (() -> Void)?
+    /// 后台收尾阶段申请的后台执行时间断言
+    private var backgroundTaskAssertion: UIBackgroundTaskIdentifier = .invalid
 
     /// 加入下载队列；同一时间只下载一首，其余排队
     @MainActor
     func enqueue(track: MusicTrack, source: SourceManager) async {
+        // 启动后音源脚本可能仍在加载：等待在途加载结束，避免误报「请先加载音源」
+        await source.reloadIfNeeded()
         guard source.info != nil else {
             errorMessage = "请先在「音源」页加载音源"
             return
@@ -1435,11 +1822,18 @@ final class DownloadManager: ObservableObject {
             errorMessage = "《\(track.name)》已经下载过了"
             return
         }
-        guard !(currentTrack.map { matches($0, track) } ?? false),
-              !pending.contains(where: { matches($0, track) }) else { return }
+        // 正在下载/排队中的同名歌曲（即使来自不同平台）也不重复入队
+        if let current = currentTrack,
+           Self.isSameSong(track, name: current.name, singer: current.singer, album: current.albumName) {
+            return
+        }
+        if pending.contains(where: { Self.isSameSong(track, name: $0.name, singer: $0.singer, album: $0.albumName) }) {
+            return
+        }
 
         DebugLog.write("[DL] enqueue \(track.name) pending=\(pending.count + 1)")
         pending.append(track)
+        savePending()
         errorMessage = nil
         workerSource = source
         if !workerRunning {
@@ -1447,29 +1841,67 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    /// 启动后恢复上次未完成的排队任务（正在下载的那一首由后台 URLSession 任务本身恢复）
+    @MainActor
+    func resumePendingIfNeeded(source: SourceManager) async {
+        guard !pending.isEmpty, !workerRunning else { return }
+        await source.reloadIfNeeded()
+        guard source.info != nil else { return }
+        let filtered = pending.filter { track in
+            !records.contains { matches($0, track) }
+        }
+        if filtered.count != pending.count {
+            pending = filtered
+            savePending()
+        }
+        guard !pending.isEmpty else { return }
+        workerSource = source
+        DebugLog.write("[DL] resume pending count=\(pending.count)")
+        Task { await runQueue() }
+    }
+
     /// 失败记录重试：把这首歌重新放回下载队列
     @MainActor
     func retry(_ entry: DownloadHistoryEntry, source: SourceManager) async {
+        await source.reloadIfNeeded()
+        guard source.info != nil else {
+            errorMessage = "请先在「音源」页加载音源"
+            return
+        }
         if let track = entry.musicTrack {
             await enqueue(track: track, source: source)
             return
         }
-        // 老记录没有存 songmid，退一步按「歌名 + 歌手」搜回来
-        let keyword = "\(entry.name) \(entry.singer)".trimmingCharacters(in: .whitespaces)
-        let candidates = (try? await SearchService.shared.search(
-            platform: .kw, keyword: keyword, page: 1, limit: 10
-        )) ?? []
-        if let match = candidates.first(where: {
-            Self.isSameSong($0, name: entry.name, singer: entry.singer, album: entry.albumName ?? $0.albumName)
-        }) {
-            await enqueue(track: match, source: source)
-        } else {
-            errorMessage = "没能找到《\(entry.name)》，请在搜索里重新下载"
+        // 老记录没有存 songmid，退一步按「歌名 + 歌手」在音源支持的平台里搜回来
+        let nameQuery = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keywordQuery = "\(entry.name) \(entry.singer)".trimmingCharacters(in: .whitespacesAndNewlines)
+        var queries: [String] = []
+        for query in [keywordQuery, nameQuery] where !query.isEmpty && !queries.contains(query) {
+            queries.append(query)
         }
+        let supported = FallbackTrackMatcher.platformPriority.filter {
+            source.info?.sources[$0.rawValue] != nil
+        }
+        let platforms = supported.isEmpty ? [MusicPlatform.kw] : supported
+        for platform in platforms {
+            for query in queries {
+                let candidates = (try? await SearchService.shared.search(
+                    platform: platform, keyword: query, page: 1, limit: 10
+                )) ?? []
+                if let match = candidates.first(where: {
+                    Self.isSameSong($0, name: entry.name, singer: entry.singer, album: entry.albumName ?? $0.albumName)
+                }) {
+                    await enqueue(track: match, source: source)
+                    return
+                }
+            }
+        }
+        errorMessage = "没能找到《\(entry.name)》，请在搜索里重新下载"
     }
 
     func cancelPending() {
         pending.removeAll()
+        savePending()
     }
 
     /// 取消一首正在下载或排队中的歌曲。
@@ -1478,6 +1910,7 @@ final class DownloadManager: ObservableObject {
             cancelCurrentDownload()
         } else {
             pending.removeAll { matches($0, track) }
+            savePending()
         }
     }
 
@@ -1487,9 +1920,7 @@ final class DownloadManager: ObservableObject {
         cancelledTrackIDs.insert(track.id)
         activeTask?.cancel()
         activeTask = nil
-        activeSession?.invalidateAndCancel()
-        activeSession = nil
-        currentProgress = 0
+        progressModel.fraction = 0
         DebugLog.write("[DL] cancel requested \(track.name)")
     }
 
@@ -1498,16 +1929,22 @@ final class DownloadManager: ObservableObject {
     private func runQueue() async {
         guard !workerRunning else { return }
         workerRunning = true
+        // 整个队列期间持有后台执行时间断言（每完成一首会续期），
+        // 避免切后台时在「取下一首地址」的空档被挂起
+        beginFinalizeAssertion()
         defer {
             workerRunning = false
             currentTrack = nil
-            currentProgress = 0
+            progressModel.fraction = 0
+            endFinalizeAssertion()
         }
 
         while !pending.isEmpty {
             let track = pending.removeFirst()
+            savePending()
             guard let source = workerSource else {
                 pending.removeAll()
+                savePending()
                 return
             }
             if cancelledTrackIDs.remove(track.id) != nil {
@@ -1515,7 +1952,7 @@ final class DownloadManager: ObservableObject {
                 continue
             }
             currentTrack = track
-            currentProgress = 0
+            progressModel.fraction = 0
             DebugLog.write("[DL] start \(track.name)")
             do {
                 try await performDownload(track: track, source: source)
@@ -1530,9 +1967,17 @@ final class DownloadManager: ObservableObject {
                         save()
                     }
                 } else {
-                    DebugLog.write("[DL] done \(track.name)")
-                    appendHistory(track: track, success: true, message: nil)
-                    TipCenter.shared.show("《\(track.name)》下载完成", symbol: "arrow.down.circle.fill", tint: .green)
+                    let switched = records.first(where: { $0.id == track.id })?.sourcePlatform.flatMap(MusicPlatform.init(rawValue:))
+                    if let switched, switched != track.platform {
+                        let note = "已换用 \(switched.title) 音源"
+                        DebugLog.write("[DL] done \(track.name) (\(note))")
+                        appendHistory(track: track, success: true, message: note)
+                        TipCenter.shared.show("《\(track.name)》下载完成（\(note)）", symbol: "arrow.down.circle.fill", tint: .green)
+                    } else {
+                        DebugLog.write("[DL] done \(track.name)")
+                        appendHistory(track: track, success: true, message: nil)
+                        TipCenter.shared.show("《\(track.name)》下载完成", symbol: "arrow.down.circle.fill", tint: .green)
+                    }
                 }
             } catch {
                 if cancelledTrackIDs.remove(track.id) != nil {
@@ -1548,6 +1993,11 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    private struct DownloadOutcome {
+        let usedTrack: MusicTrack
+        let usedQuality: AudioQuality
+    }
+
     @MainActor
     private func performDownload(track: MusicTrack, source: SourceManager) async throws {
         let preferredRaw = UserDefaults.standard.string(forKey: "lx.downloadQuality") ?? AudioQuality.k320.rawValue
@@ -1555,68 +2005,233 @@ final class DownloadManager: ObservableObject {
         let allowed = source.supportedQualities(for: track.platform)
         let quality = track.effectiveQuality(preferred: preferred, allowed: allowed)
         if cancelledTrackIDs.contains(track.id) { throw CancellationError() }
-        let urlString = try await source.musicURL(for: track, quality: quality)
-        if cancelledTrackIDs.contains(track.id) { throw CancellationError() }
+
+        var urlFetched = false
+        do {
+            let urlString = try await source.musicURL(for: track, quality: quality)
+            urlFetched = true
+            if cancelledTrackIDs.contains(track.id) { throw CancellationError() }
+            _ = try await downloadResolved(
+                original: track,
+                usedTrack: track,
+                quality: quality,
+                urlString: urlString,
+                source: source
+            )
+            return
+        } catch {
+            if cancelledTrackIDs.contains(track.id) { throw CancellationError() }
+            // 音源返回的地址通常带时效签名：失败后必须清掉缓存，
+            // 否则用户点「重试」还会拿到同一个坏地址，一直失败。
+            if urlFetched {
+                source.invalidateMusicURL(for: track, quality: quality)
+            }
+            let primaryError = error
+            DebugLog.write("[DL] primary failed \(track.platform.rawValue) \(track.name) [\(quality.rawValue)]: \(primaryError.localizedDescription)")
+
+            // 原平台失败后自动换源：与播放兜底共用同一套优先级和匹配规则
+            var attempts = 0
+            if let outcome = try await downloadFromFallback(
+                original: track,
+                preferred: preferred,
+                source: source,
+                attempts: &attempts
+            ) {
+                DebugLog.write("[DL] fallback done \(track.name): \(track.platform.rawValue) -> \(outcome.usedTrack.platform.rawValue) [\(outcome.usedQuality.rawValue)]")
+                return
+            }
+            if attempts == 0 {
+                throw primaryError
+            }
+            throw AppError.message("原音源下载失败（\(primaryError.localizedDescription)），其他音源也没能找到可下载的版本")
+        }
+    }
+
+    /// 原平台下载失败后，按与播放一致的优先级到其他音源里找同一首歌重新下载。
+    /// 所有候选都失败时返回 nil；attempts 记录实际尝试下载的候选数量。
+    @MainActor
+    private func downloadFromFallback(
+        original: MusicTrack,
+        preferred: AudioQuality,
+        source: SourceManager,
+        attempts: inout Int
+    ) async throws -> DownloadOutcome? {
+        guard let info = source.info else { return nil }
+        let platforms = FallbackTrackMatcher.platformPriority.filter {
+            $0 != original.platform && info.sources[$0.rawValue] != nil
+        }
+        guard !platforms.isEmpty else { return nil }
+
+        let keywordQuery = "\(original.name) \(original.singer)".trimmingCharacters(in: .whitespacesAndNewlines)
+        let nameQuery = original.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var queries: [String] = []
+        for query in [keywordQuery, nameQuery] where !query.isEmpty && !queries.contains(query) {
+            queries.append(query)
+        }
+
+        // 限制换源尝试次数：避免多个平台、多个候选轮流超时把一首歌卡住十几分钟
+        let maxAttempts = 8
+        for platform in platforms {
+            if cancelledTrackIDs.contains(original.id) { throw CancellationError() }
+            let allowed = source.supportedQualities(for: platform)
+            var ranked: [MusicTrack] = []
+            for query in queries {
+                if cancelledTrackIDs.contains(original.id) { throw CancellationError() }
+                let candidates = (try? await SearchService.shared.search(
+                    platform: platform, keyword: query, page: 1, limit: 10
+                )) ?? []
+                if cancelledTrackIDs.contains(original.id) { throw CancellationError() }
+                ranked = FallbackTrackMatcher.rank(candidates, original: original)
+                if !ranked.isEmpty { break }
+            }
+            for candidate in ranked.prefix(3) {
+                if attempts >= maxAttempts { return nil }
+                attempts += 1
+                if cancelledTrackIDs.contains(original.id) { throw CancellationError() }
+                let candidateQuality = candidate.effectiveQuality(preferred: preferred, allowed: allowed)
+                do {
+                    // 换源地址不走缓存，确保拿到的是最新可用地址
+                    let urlString = try await source.musicURL(for: candidate, quality: candidateQuality, bypassCache: true)
+                    if cancelledTrackIDs.contains(original.id) { throw CancellationError() }
+                    _ = try await downloadResolved(
+                        original: original,
+                        usedTrack: candidate,
+                        quality: candidateQuality,
+                        urlString: urlString,
+                        source: source
+                    )
+                    return DownloadOutcome(usedTrack: candidate, usedQuality: candidateQuality)
+                } catch {
+                    if cancelledTrackIDs.contains(original.id) { throw CancellationError() }
+                    source.invalidateMusicURL(for: candidate, quality: candidateQuality)
+                    DebugLog.write("[DL] fallback candidate failed \(platform.rawValue) \(candidate.name)/\(candidate.singer): \(error.localizedDescription)")
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 拿到可用地址后的实际下载、封面、元数据与记录落盘。
+    /// original 决定记录身份（歌单/已下载列表按原曲匹配），usedTrack 是实际提供音频的音源曲目。
+    @MainActor
+    @discardableResult
+    private func downloadResolved(
+        original: MusicTrack,
+        usedTrack: MusicTrack,
+        quality: AudioQuality,
+        urlString: String,
+        source: SourceManager
+    ) async throws -> DownloadRecord {
         guard let remoteURL = URL(string: urlString) else {
             throw AppError.message("音源返回的下载地址无效")
         }
 
         let fileExtension = Self.fileExtension(for: remoteURL, mimeType: nil)
-        let safeID = Self.safeFileComponent(track.id)
+        let safeID = Self.safeFileComponent(original.id)
         let fileName = "\(safeID).\(fileExtension)"
         let destination = directory.appendingPathComponent(fileName)
 
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 60
-        let expected = Self.expectedBytes(interval: track.interval, quality: quality)
+        let expected = Self.expectedBytes(interval: original.interval, quality: quality)
         let maxBytes = max(expected * 3, 50 * 1024 * 1024)
-        let (finalURL, response) = try await downloadFile(
+        let job = BackgroundDownloadJob(
+            trackID: original.id,
+            destinationName: fileName,
+            expectedBytes: expected,
+            maxBytes: maxBytes,
+            original: MusicTrackSnapshot(original),
+            used: MusicTrackSnapshot(usedTrack),
+            quality: quality.rawValue,
+            createdAt: Date()
+        )
+        let (downloadedURL, response) = try await downloadFile(
             request: request,
             to: destination,
             expectedBytes: expected,
             maxBytes: maxBytes,
-            trackID: track.id
+            trackID: original.id,
+            job: job
         )
+        return try await finalizeDownloadedFile(
+            original: original,
+            usedTrack: usedTrack,
+            quality: quality,
+            downloadedURL: downloadedURL,
+            fileName: fileName,
+            response: response,
+            source: source
+        )
+    }
+
+    /// 下载完成后的统一收尾：校验、扩展名修正、封面、记录与元数据写入。
+    /// source 为 nil 时（后台被系统回收后恢复的任务）跳过元数据内嵌，留给下次启动 backfill 补齐。
+    @MainActor
+    @discardableResult
+    private func finalizeDownloadedFile(
+        original: MusicTrack,
+        usedTrack: MusicTrack,
+        quality: AudioQuality,
+        downloadedURL: URL,
+        fileName: String,
+        response: URLResponse?,
+        source: SourceManager?
+    ) async throws -> DownloadRecord {
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            try? fileManager.removeItem(at: finalURL)
+            try? fileManager.removeItem(at: downloadedURL)
             throw AppError.message("下载失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)）")
         }
-        let attributes = try? fileManager.attributesOfItem(atPath: finalURL.path)
-        let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-        // 明显不是音频的响应（错误页/空文件）直接判失败
+        // 先校验临时文件，确认是有效音频后再覆盖目标文件，避免坏响应把旧文件删掉
+        let downloadedAttributes = try? fileManager.attributesOfItem(atPath: downloadedURL.path)
+        let size = (downloadedAttributes?[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 100_000 else {
-            try? fileManager.removeItem(at: finalURL)
+            try? fileManager.removeItem(at: downloadedURL)
             throw AppError.message("下载内容异常，请稍后重试")
+        }
+        let destination = directory.appendingPathComponent(fileName)
+        if downloadedURL != destination {
+            try? fileManager.removeItem(at: destination)
+            do {
+                try fileManager.moveItem(at: downloadedURL, to: destination)
+            } catch {
+                try? fileManager.removeItem(at: downloadedURL)
+                throw error
+            }
         }
 
         // URL 扩展名可能缺失或不准：按文件头修正扩展名，避免 M4A/FLAC 被当成 MP3 写入 ID3
         var finalFileName = fileName
-        let sniffedExtension = Self.detectAudioExtension(at: finalURL)
+        let safeID = Self.safeFileComponent(original.id)
+        let fileExtension = (fileName as NSString).pathExtension.lowercased()
+        let sniffedExtension = Self.detectAudioExtension(at: destination)
         if let sniffedExtension, sniffedExtension != fileExtension {
             let renamedName = "\(safeID).\(sniffedExtension)"
             let renamedURL = directory.appendingPathComponent(renamedName)
             try? fileManager.removeItem(at: renamedURL)
-            if (try? fileManager.moveItem(at: finalURL, to: renamedURL)) != nil {
+            if (try? fileManager.moveItem(at: destination, to: renamedURL)) != nil {
                 finalFileName = renamedName
             }
         }
 
         var coverFileName: String?
         let coverSource: URL?
-        if let imageURL = track.imageURL {
+        if let imageURL = usedTrack.displayImageURL {
             coverSource = imageURL
         } else {
-            coverSource = await CoverService.shared.coverURL(for: track)
+            coverSource = await CoverService.shared.coverURL(for: usedTrack)
         }
         if let coverURL = coverSource {
-            if let (data, _) = try? await URLSession.shared.data(from: coverURL), !data.isEmpty {
+            var coverRequest = URLRequest(url: coverURL)
+            coverRequest.timeoutInterval = 15
+            if let (data, response) = try? await LimitedHTTP.data(coverRequest, maxBytes: 10 * 1024 * 1024, session: LimitedHTTP.ephemeral),
+               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty {
                 let name = "\(safeID).jpg"
                 try? data.write(to: directory.appendingPathComponent(name), options: [.atomic])
                 coverFileName = name
             }
         }
 
-        for old in records where matches(old, track) {
+        for old in records where matches(old, original) {
             // 同名文件就是刚下载的新文件，不能删
             if old.fileName != finalFileName {
                 try? fileManager.removeItem(at: fileURL(old))
@@ -1626,79 +2241,262 @@ final class DownloadManager: ObservableObject {
             }
         }
         var record = DownloadRecord(
-            id: track.id,
-            platform: track.platform,
-            songmid: track.songmid,
-            name: track.name,
-            singer: track.singer,
-            albumName: track.albumName,
-            albumId: track.albumId,
-            interval: track.interval,
+            id: original.id,
+            platform: original.platform,
+            songmid: original.songmid,
+            name: original.name,
+            singer: original.singer,
+            albumName: original.albumName,
+            albumId: original.albumId,
+            interval: original.interval,
             quality: quality.rawValue,
             fileName: finalFileName,
             coverFileName: coverFileName,
             fileSize: size,
             downloadedAt: Date(),
-            metadataEmbedded: false
+            metadataEmbedded: false,
+            sourcePlatform: usedTrack.platform == original.platform ? nil : usedTrack.platform.rawValue
         )
-        record.metadataEmbedded = await embedMetadata(for: record, track: track, source: source)
+        if let source {
+            record.metadataEmbedded = await embedMetadata(for: record, track: original, source: source)
+        }
         if record.metadataEmbedded == true,
            let attributes = try? fileManager.attributesOfItem(atPath: fileURL(record).path),
            let newSize = (attributes[.size] as? NSNumber)?.int64Value {
             record.fileSize = newSize
         }
-        records.removeAll { matches($0, track) }
+        records.removeAll { matches($0, original) }
         records.insert(record, at: 0)
         save()
+        return record
     }
 
-    /// 用 downloadTask + delegate 拿到进度，返回落盘位置与响应
+    /// 用后台 URLSession 下载：App 切后台/被挂起时由系统守护进程继续下载，返回临时落盘位置与响应
     @MainActor
     private func downloadFile(
         request: URLRequest,
         to destination: URL,
         expectedBytes: Int64,
         maxBytes: Int64,
-        trackID: String
+        trackID: String,
+        job: BackgroundDownloadJob
     ) async throws -> (URL, URLResponse?) {
-        try await withCheckedThrowingContinuation { continuation in
-            var sessionHolder: URLSession?
-            let delegate = DownloadProgressDelegate(
-                destination: destination,
-                expectedBytes: expectedBytes,
-                maxBytes: maxBytes,
-                onProgress: { [weak self] value in
-                    Task { @MainActor in
-                        guard let self, self.currentTrack?.id == trackID else { return }
-                        let now = Date()
-                        if value < 1, now.timeIntervalSince(self.lastProgressPublish) < 0.2 { return }
-                        self.lastProgressPublish = now
-                        self.currentProgress = value
-                    }
-                },
-                onComplete: { [weak self] result in
-                    sessionHolder?.finishTasksAndInvalidate()
-                    // URLSession delegate 回调在后台队列，activeSession/activeTask 属于主线程状态
-                    Task { @MainActor [weak self] in
-                        self?.activeSession = nil
-                        self?.activeTask = nil
-                    }
-                    switch result {
-                    case .success(let payload):
-                        continuation.resume(returning: payload)
-                    case .failure(let error):
-                        continuation.resume(throwing: error)
-                    }
-                }
-            )
-            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-            sessionHolder = session
-            self.activeSession = session
-            // 不能用带 completionHandler 的版本：那样不会回调 delegate 的 didFinishDownloadingTo
+        let session = ensureBackgroundSession()
+        return try await withCheckedThrowingContinuation { continuation in
             let task = session.downloadTask(with: request)
+            // 后台 delegate 在 didFinishDownloadingTo 里按 taskDescription 命名临时文件
+            task.taskDescription = destination.lastPathComponent
+            self.backgroundContinuations[task.taskIdentifier] = continuation
+            self.backgroundJobs[task.taskIdentifier] = job
+            self.saveBackgroundJobs()
             self.activeTask = task
             task.resume()
         }
+    }
+
+    // MARK: - 后台 URLSession 回调（BackgroundDownloadDelegate 切回主线程后调用）
+
+    @MainActor
+    func handleBackgroundURLSessionEvents(identifier: String, completionHandler: @escaping () -> Void) {
+        guard identifier == Self.backgroundSessionIdentifier else {
+            completionHandler()
+            return
+        }
+        // 极端情况下系统连续投递两次事件：先结束旧的 completionHandler，避免系统一直等不到回调
+        if let previous = backgroundEventCompletion {
+            backgroundEventCompletion = nil
+            previous()
+        }
+        backgroundEventCompletion = completionHandler
+        _ = ensureBackgroundSession()
+    }
+
+    @MainActor
+    func handleBackgroundEventsFinished() {
+        let completion = backgroundEventCompletion
+        backgroundEventCompletion = nil
+        completion?()
+    }
+
+    @MainActor
+    func handleBackgroundProgress(
+        taskIdentifier: Int,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard let job = backgroundJobs[taskIdentifier] else { return }
+        if job.maxBytes > 0, totalBytesWritten > job.maxBytes {
+            if activeTask?.taskIdentifier == taskIdentifier {
+                activeTask?.cancel()
+            } else if let session = backgroundSession {
+                // 后台被系统唤醒恢复的任务没有 activeTask，需要从 session 里找到它再取消
+                Task {
+                    let tasks = await session.allTasks
+                    if let task = tasks.first(where: { $0.taskIdentifier == taskIdentifier }) {
+                        DebugLog.write("[DL] cancel oversized background task \(job.trackID)")
+                        task.cancel()
+                    }
+                }
+            }
+            return
+        }
+        guard currentTrack?.id == job.trackID else { return }
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : job.expectedBytes
+        guard total > 0 else { return }
+        let value = min(max(Double(totalBytesWritten) / Double(total), 0), 0.99)
+        let now = Date()
+        if value < 1, now.timeIntervalSince(lastProgressPublish) < 0.2 { return }
+        lastProgressPublish = now
+        progressModel.fraction = value
+    }
+
+    @MainActor
+    func handleBackgroundFinished(taskIdentifier: Int, result: Result<URL, Error>, response: URLResponse?) {
+        if activeTask?.taskIdentifier == taskIdentifier {
+            activeTask = nil
+        }
+        guard let job = backgroundJobs.removeValue(forKey: taskIdentifier) else {
+            if case .success(let url) = result {
+                try? fileManager.removeItem(at: url)
+            }
+            return
+        }
+        saveBackgroundJobs()
+        beginFinalizeAssertion()
+        if let continuation = backgroundContinuations.removeValue(forKey: taskIdentifier) {
+            switch result {
+            case .success(let url):
+                continuation.resume(returning: (url, response))
+            case .failure(let error):
+                continuation.resume(throwing: error)
+            }
+            return
+        }
+        // App 曾在后台被系统回收：没有等待中的 continuation，独立完成校验、封面与记录落盘
+        DebugLog.write("[DL] recover background job \(job.trackID)")
+        Task { [weak self] in
+            guard let self else { return }
+            await self.finishRecoveredBackgroundDownload(job: job, result: result, response: response)
+            self.endFinalizeAssertion()
+        }
+    }
+
+    @MainActor
+    func handleBackgroundFailed(taskIdentifier: Int, error: Error) {
+        if activeTask?.taskIdentifier == taskIdentifier {
+            activeTask = nil
+        }
+        let job = backgroundJobs.removeValue(forKey: taskIdentifier)
+        if job != nil {
+            saveBackgroundJobs()
+            if let job {
+                try? fileManager.removeItem(at: directory.appendingPathComponent("\(job.destinationName).download"))
+            }
+        }
+        if let continuation = backgroundContinuations.removeValue(forKey: taskIdentifier) {
+            continuation.resume(throwing: error)
+            return
+        }
+        guard let job, let original = job.original.musicTrack else { return }
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        DebugLog.write("[DL] recovered task failed \(original.name) \(error.localizedDescription)")
+        errorMessage = "《\(original.name)》下载失败：\(error.localizedDescription)"
+        appendHistory(track: original, success: false, message: error.localizedDescription)
+    }
+
+    /// App 被系统回收后重新唤醒时，没有 runQueue 等待中的任务：独立完成收尾
+    @MainActor
+    private func finishRecoveredBackgroundDownload(
+        job: BackgroundDownloadJob,
+        result: Result<URL, Error>,
+        response: URLResponse?
+    ) async {
+        guard let original = job.original.musicTrack, let used = job.used.musicTrack else {
+            DebugLog.write("[DL] recover failed: invalid snapshot \(job.trackID)")
+            errorMessage = "有下载任务信息异常，请重新下载"
+            await resumePendingInBackgroundIfNeeded()
+            return
+        }
+        guard case .success(let downloadedURL) = result else {
+            if case .failure(let error) = result {
+                DebugLog.write("[DL] recover fail \(original.name) \(error.localizedDescription)")
+                errorMessage = "《\(original.name)》下载失败：\(error.localizedDescription)"
+                appendHistory(track: original, success: false, message: error.localizedDescription)
+            }
+            await resumePendingInBackgroundIfNeeded()
+            return
+        }
+        do {
+            let quality = AudioQuality(rawValue: job.quality) ?? .k320
+            _ = try await finalizeDownloadedFile(
+                original: original,
+                usedTrack: used,
+                quality: quality,
+                downloadedURL: downloadedURL,
+                fileName: job.destinationName,
+                response: response,
+                source: nil
+            )
+            if used.platform != original.platform {
+                let note = "已换用 \(used.platform.title) 音源"
+                DebugLog.write("[DL] recovered \(original.name) (\(note))")
+                appendHistory(track: original, success: true, message: note)
+                TipCenter.shared.show("《\(original.name)》下载完成（\(note)）", symbol: "arrow.down.circle.fill", tint: .green)
+            } else {
+                DebugLog.write("[DL] recovered \(original.name)")
+                appendHistory(track: original, success: true, message: nil)
+                TipCenter.shared.show("《\(original.name)》下载完成", symbol: "arrow.down.circle.fill", tint: .green)
+            }
+        } catch {
+            try? fileManager.removeItem(at: downloadedURL)
+            DebugLog.write("[DL] recover fail \(original.name) \(error.localizedDescription)")
+            errorMessage = "《\(original.name)》下载失败：\(error.localizedDescription)"
+            appendHistory(track: original, success: false, message: error.localizedDescription)
+        }
+        // 系统唤醒后如果队列里还有待下载歌曲，趁后台执行时间继续处理
+        await resumePendingInBackgroundIfNeeded()
+    }
+
+    /// 后台被系统唤醒收尾后继续处理 pending 队列（与前台 resumePendingIfNeeded 的区别：直接在当前任务里跑完，保持后台断言有效）
+    @MainActor
+    private func resumePendingInBackgroundIfNeeded() async {
+        guard !pending.isEmpty, !workerRunning, let source = workerSource ?? sourceManager else { return }
+        await source.reloadIfNeeded()
+        guard source.info != nil else { return }
+        let filtered = pending.filter { track in
+            !records.contains { matches($0, track) }
+        }
+        if filtered.count != pending.count {
+            pending = filtered
+            savePending()
+        }
+        guard !pending.isEmpty else { return }
+        workerSource = source
+        DebugLog.write("[DL] resume pending in background count=\(pending.count)")
+        await runQueue()
+    }
+
+    /// 下载完成后申请一小段后台执行时间，用于封面下载、元数据写入与启动下一首
+    private func beginFinalizeAssertion() {
+        // 已有断言时先结束旧的再重新申请，相当于续期，避免长队列被 30 秒限制挂起
+        if backgroundTaskAssertion != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskAssertion)
+            backgroundTaskAssertion = .invalid
+        }
+        var identifier: UIBackgroundTaskIdentifier = .invalid
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "SONORA.DownloadFinalize") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.backgroundTaskAssertion == identifier else { return }
+                self.endFinalizeAssertion()
+            }
+        }
+        backgroundTaskAssertion = identifier
+    }
+
+    private func endFinalizeAssertion() {
+        guard backgroundTaskAssertion != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskAssertion)
+        backgroundTaskAssertion = .invalid
     }
 
     private func appendHistory(track: MusicTrack, success: Bool, message: String?) {
@@ -1743,23 +2541,45 @@ final class DownloadManager: ObservableObject {
     }
 
     func remove(_ record: DownloadRecord) {
-        deleteFiles(for: record)
-        records.removeAll { $0.id == record.id }
-        save()
+        remove(ids: [record.id])
     }
 
     func remove(ids: Set<String>) {
         guard !ids.isEmpty else { return }
         let targets = records.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
         targets.forEach { deleteFiles(for: $0) }
         records.removeAll { ids.contains($0.id) }
         save()
+        removeSuccessHistory(for: targets)
     }
 
     func removeAll() {
-        records.forEach { deleteFiles(for: $0) }
+        let targets = records
+        targets.forEach { deleteFiles(for: $0) }
         records.removeAll()
         save()
+        removeSuccessHistory(for: targets)
+    }
+
+    /// 删除下载记录后同步移除对应的成功历史，否则 enqueue 的“已下载过”拦截会让用户无法重新下载
+    private func removeSuccessHistory(for targets: [DownloadRecord]) {
+        guard !targets.isEmpty, !history.isEmpty else { return }
+        let targetIDs = Set(targets.map(\.id))
+        let before = history.count
+        history.removeAll { entry in
+            guard entry.success else { return false }
+            if targetIDs.contains(entry.trackID) { return true }
+            return targets.contains { record in
+                Self.isSameSong(
+                    record.musicTrack,
+                    name: entry.name,
+                    singer: entry.singer,
+                    album: entry.albumName ?? record.albumName
+                )
+            }
+        }
+        if history.count != before { saveHistory() }
     }
 
     func remove(at offsets: IndexSet) {
@@ -1773,9 +2593,24 @@ final class DownloadManager: ObservableObject {
         guard let data = try? Data(contentsOf: metadataURL) else { return }
         do {
             let decoded = try JSONDecoder().decode([DownloadRecord].self, from: data)
-            records = decoded.filter { fileManager.fileExists(atPath: fileURL($0).path) }
+            let existing = decoded.filter { fileManager.fileExists(atPath: fileURL($0).path) }
+            records = existing
+            // 记录可能被外部删除/过滤，顺手清理不再被引用的封面文件
+            cleanOrphanCovers(keeping: existing)
         } catch {
             DebugLog.write("[DL] load metadata failed \(error.localizedDescription)")
+            backupCorruptFile(at: metadataURL, fileManager: fileManager)
+        }
+    }
+
+    /// 清理不再被任何下载记录引用的封面文件（仅限图片扩展名；元数据损坏时不会走到这里）
+    private func cleanOrphanCovers(keeping records: [DownloadRecord]) {
+        let keep = Set(records.compactMap(\.coverFileName) + records.map(\.fileName))
+        guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in names where !keep.contains(name) {
+            let ext = (name as NSString).pathExtension.lowercased()
+            guard ext == "jpg" || ext == "jpeg" || ext == "png" else { continue }
+            try? fileManager.removeItem(at: directory.appendingPathComponent(name))
         }
     }
 
@@ -1895,9 +2730,134 @@ final class MusicURLCache {
         }
     }
 
+    /// 地址失效（下载/播放失败）时移除对应缓存，避免重试时继续拿到同一个坏地址
+    func remove(_ key: String) {
+        storage.removeValue(forKey: key)
+        order.removeAll { $0 == key }
+    }
+
     func clear() {
         storage.removeAll()
         order.removeAll()
+    }
+}
+
+// MARK: - Cover disk cache
+
+/// 封面磁盘缓存：与内存 NSCache 组成两级缓存。
+/// 按图片 URL 的 SHA256 落盘，总量上限 200MB，超出时按最近使用时间淘汰。
+actor CoverDiskCache {
+    static let shared = CoverDiskCache()
+
+    private let directory: URL
+    private let maxBytes: Int64
+    private var totalBytes: Int64 = 0
+    private var indexed = false
+
+    private init() {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        directory = base.appendingPathComponent("CoverImages", isDirectory: true)
+        maxBytes = 200 * 1024 * 1024
+    }
+
+    static func key(for url: URL) -> String {
+        SHA256.hash(data: Data(normalizedURLString(url).utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    /// 归一化缓存键：网易云图片 CDN 会在 p1/p2 等节点间轮换，同一张图的路径完全相同，
+    /// 只按路径 + 查询参数取键，避免同一张封面因域名不同在磁盘上重复存多份，
+    /// 同时区分不同 param 尺寸（300y300 / 800y800）的缩略图
+    private static func normalizedURLString(_ url: URL) -> String {
+        guard let host = url.host?.lowercased() else { return url.absoluteString }
+        if host.hasSuffix(".music.126.net") {
+            let query = url.query.map { "?" + $0 } ?? ""
+            return "wy:" + url.path + query
+        }
+        return url.absoluteString
+    }
+
+    private func fileURL(for key: String) -> URL {
+        directory.appendingPathComponent(key)
+    }
+
+    private func ensureIndexed() {
+        guard !indexed else { return }
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            return
+        }
+        indexed = true
+        let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey], options: [])) ?? []
+        totalBytes = files.reduce(Int64(0)) { sum, url in
+            sum + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+    }
+
+    func data(for key: String) -> Data? {
+        ensureIndexed()
+        let url = fileURL(for: key)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        // 更新访问时间，供 LRU 淘汰使用
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return data
+    }
+
+    func store(_ data: Data, for key: String) {
+        ensureIndexed()
+        let fm = FileManager.default
+        let url = fileURL(for: key)
+        let oldSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            return
+        }
+        totalBytes += Int64(data.count) - oldSize
+        trimIfNeeded()
+    }
+
+    private func trimIfNeeded() {
+        guard totalBytes > maxBytes else { return }
+        let before = totalBytes
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: [])) ?? []
+        let entries = files.compactMap { url -> (url: URL, date: Date, size: Int64)? in
+            guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
+            return (url, values.contentModificationDate ?? .distantPast, Int64(values.fileSize ?? 0))
+        }.sorted { $0.date < $1.date }
+        // 一次淘汰到上限的 80%，避免每次写入都触发扫描
+        let target = Int64(Double(maxBytes) * 0.8)
+        for entry in entries {
+            if totalBytes <= target { break }
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                totalBytes -= entry.size
+            }
+        }
+        if totalBytes < 0 { totalBytes = 0 }
+        DebugLog.write("[CACHE] cover disk trim \(before) -> \(totalBytes) bytes (limit \(maxBytes))")
+    }
+
+    func removeAll() {
+        ensureIndexed()
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in files {
+                try? fm.removeItem(at: file)
+            }
+        }
+        totalBytes = 0
+    }
+
+    func size() -> Int64 {
+        ensureIndexed()
+        return totalBytes
     }
 }
 
@@ -1944,6 +2904,10 @@ struct SavedTrack: Codable, Identifiable {
         return cache
     }()
 
+    static func clearPayloadCache() {
+        payloadCache.removeAllObjects()
+    }
+
     var payloadDictionary: [String: Any] {
         let key = payloadJSON as NSString
         if let cached = Self.payloadCache.object(forKey: key) as? [String: Any] {
@@ -1954,6 +2918,17 @@ struct SavedTrack: Codable, Identifiable {
             Self.payloadCache.setObject(dict as NSDictionary, forKey: key, cost: payloadJSON.utf8.count)
         }
         return dict
+    }
+
+    /// 时长（秒）：优先 payload 里的 _interval，其次解析 interval 字符串；用于列表排序，避免构造 MusicTrack
+    var duration: TimeInterval {
+        if let value = payloadDictionary["_interval"] as? NSNumber, value.doubleValue > 0 {
+            return value.doubleValue
+        }
+        let parts = interval.split(separator: ":").compactMap { Double($0) }
+        if parts.count == 3 { return parts[0] * 3600 + parts[1] * 60 + parts[2] }
+        if parts.count == 2 { return parts[0] * 60 + parts[1] }
+        return 0
     }
 
     var musicTrack: MusicTrack {
@@ -2017,6 +2992,7 @@ final class PlaylistStore: ObservableObject {
                 playlists = try JSONDecoder().decode([UserPlaylist].self, from: data)
             } catch {
                 DebugLog.write("[PLAYLIST] load failed \(error.localizedDescription)")
+                backupCorruptFile(at: fileURL, fileManager: fileManager)
             }
         }
         #if DEBUG
@@ -2117,6 +3093,14 @@ final class PlaylistStore: ObservableObject {
         save()
     }
 
+    /// 批量删除（搜索过滤后一次删除）：只写一次磁盘
+    func delete(ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        let before = playlists.count
+        playlists.removeAll { ids.contains($0.id) }
+        if playlists.count != before { save() }
+    }
+
     func remove(at offsets: IndexSet) {
         let targets = Set(offsets.compactMap { playlists.indices.contains($0) ? playlists[$0].id : nil })
         guard !targets.isEmpty else { return }
@@ -2204,6 +3188,7 @@ final class FavoriteStore: ObservableObject {
                 tracks = try JSONDecoder().decode([SavedTrack].self, from: data)
             } catch {
                 DebugLog.write("[FAVORITE] load failed \(error.localizedDescription)")
+                backupCorruptFile(at: fileURL, fileManager: fileManager)
             }
         }
     }
@@ -2251,7 +3236,6 @@ private struct LXSyncKeyInfo: Codable {
 private enum SyncMode {
     case pull
     case push
-    case merge
 
     var clientMode: String {
         switch self {
@@ -2260,8 +3244,6 @@ private enum SyncMode {
         case .pull: return "overwrite_remote_local_full"
         // 本机完整数据覆盖云端，服务端不返回列表数据。
         case .push: return "overwrite_local_remote_full"
-        // 云端执行合并，合并结果回传给本机。
-        case .merge: return "merge_remote_local"
         }
     }
 }
@@ -2483,13 +3465,13 @@ private final class LXSyncClient {
         socket.resume()
         defer { socket.cancel(with: .normalClosure, reason: nil) }
 
-        // receive() 本身没有超时：整个同步流程共用一个 25s 超时任务，到期 cancel socket 让 receive 立即返回。
+        // receive() 本身没有超时：整个同步流程共用一个 60s 超时任务，到期 cancel socket 让 receive 立即返回。
         // 注意：任务被取消时必须直接返回，不能在取消后继续执行 socket.cancel —— 否则每处理完一条消息，
         // defer 取消超时任务后仍会误关 socket，导致后续 receive 报“Socket未连接”。
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(60)
         let deadlineTask = Task {
             do {
-                try await Task.sleep(nanoseconds: 25_000_000_000)
+                try await Task.sleep(nanoseconds: 60_000_000_000)
             } catch {
                 return
             }
@@ -2702,19 +3684,10 @@ final class LXSyncManager: ObservableObject {
     @Published private(set) var isSyncing = false
     @Published private(set) var pendingConflict: SyncConflict?
     private var pendingRemoteData: [String: Any]?
-    private var pendingLocalData: [String: Any]?
 
     init() {
         serverURL = UserDefaults.standard.string(forKey: "lx.sync.serverURL") ?? ""
         password = KeychainStore.string(forKey: "lx.sync.password") ?? ""
-    }
-
-    func pull(store: PlaylistStore) async {
-        await sync(store: store, mode: .pull)
-    }
-
-    func push(store: PlaylistStore) async {
-        await sync(store: store, mode: .push)
     }
 
     /// 一键同步：先只读拉取云端数据并与本机比较；一致则直接结束，
@@ -2727,7 +3700,6 @@ final class LXSyncManager: ObservableObject {
         }
         pendingConflict = nil
         pendingRemoteData = nil
-        pendingLocalData = nil
         isSyncing = true
         status = "连接同步服务器…"
         defer { isSyncing = false }
@@ -2757,7 +3729,6 @@ final class LXSyncManager: ObservableObject {
 
             let localTracks = store.playlists.reduce(0) { $0 + $1.tracks.count }
             let remoteCounts = counts(from: remote)
-            pendingLocalData = localData
             pendingRemoteData = remote
             pendingConflict = SyncConflict(
                 localPlaylists: store.playlists.count,
@@ -2783,7 +3754,6 @@ final class LXSyncManager: ObservableObject {
         let localData = localListData(store: store)
         pendingConflict = nil
         pendingRemoteData = nil
-        pendingLocalData = nil
         isSyncing = true
         defer { isSyncing = false }
         do {
@@ -2800,7 +3770,11 @@ final class LXSyncManager: ObservableObject {
                 status = "已用本机歌单覆盖云端（\(store.playlists.count) 个）"
             case .useRemote:
                 status = "正在用云端歌单覆盖本机…"
-                applyRemote(remote, store: store)
+                guard applyRemote(remote, store: store) else {
+                    status = ""
+                    errorMessage = "云端歌单数据格式不完整，未能覆盖本机"
+                    return
+                }
                 status = "已用云端歌单覆盖本机（\(store.playlists.count) 个）"
             }
         } catch {
@@ -2812,7 +3786,6 @@ final class LXSyncManager: ObservableObject {
     func cancelConflict() {
         pendingConflict = nil
         pendingRemoteData = nil
-        pendingLocalData = nil
         if !isSyncing { status = "已取消同步" }
     }
 
@@ -2829,49 +3802,6 @@ final class LXSyncManager: ObservableObject {
     }
 
     func dismissError() { errorMessage = nil }
-
-    private func sync(store: PlaylistStore, mode: SyncMode) async {
-        guard !isSyncing else { return }
-        guard !password.isEmpty else {
-            errorMessage = "请填写同步服务器密码"
-            return
-        }
-        isSyncing = true
-        status = "连接同步服务器…"
-        defer { isSyncing = false }
-        do {
-            let client = try LXSyncClient(
-                serverURL: serverURL,
-                password: password,
-                mode: mode,
-                localData: localListData(store: store)
-            )
-            let remote = try await client.run()
-            switch mode {
-            case .pull:
-                if let remote {
-                    applyRemote(remote, store: store)
-                    status = "已从服务器同步歌单（\(store.playlists.count) 个）"
-                } else {
-                    status = "服务器没有歌单数据，本机保持不变"
-                }
-            case .push:
-                status = "已上传本机歌单（\(store.playlists.count) 个）"
-            case .merge:
-                if let remote {
-                    applyRemote(remote, store: store)
-                    status = "已同步歌单（\(store.playlists.count) 个）"
-                } else if store.playlists.isEmpty {
-                    status = "服务器没有歌单数据，本机保持为空"
-                } else {
-                    status = "已上传本机歌单（\(store.playlists.count) 个）"
-                }
-            }
-        } catch {
-            status = ""
-            errorMessage = error.localizedDescription
-        }
-    }
 
     private func localListData(store: PlaylistStore) -> [String: Any] {
         let defaults = storedExtras("lx.sync.defaultList")
@@ -2916,11 +3846,13 @@ final class LXSyncManager: ObservableObject {
         ]
     }
 
-    private func applyRemote(_ data: [String: Any], store: PlaylistStore) {
+    /// 返回 false 表示云端数据结构不完整，未写入任何本地状态
+    @discardableResult
+    private func applyRemote(_ data: [String: Any], store: PlaylistStore) -> Bool {
         // 先校验必需字段：格式不完整时不写入任何本地状态，避免 extras 与歌单半更新
         guard let userList = data["userList"] as? [[String: Any]] else {
             DebugLog.write("[SYNC] applyRemote skipped: invalid userList")
-            return
+            return false
         }
         saveExtras(data["defaultList"], key: "lx.sync.defaultList")
         saveExtras(data["loveList"], key: "lx.sync.loveList")
@@ -2951,6 +3883,7 @@ final class LXSyncManager: ObservableObject {
         }
         store.replaceAll(playlists)
         DebugLog.write("[SYNC] pulled playlists=\(playlists.count) tracks=\(restoredTracks)")
+        return true
     }
 
     private func storedExtras(_ key: String) -> [[String: Any]] {

@@ -17,13 +17,24 @@ struct SearchSuggestion: Identifiable, Hashable {
     enum Kind: String, Hashable {
         case artist
         case song
+        case playlist
         case keyword
 
         var symbol: String {
             switch self {
             case .artist: return "music.mic"
             case .song: return "music.note"
+            case .playlist: return "music.note.list"
             case .keyword: return "magnifyingglass"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .artist: return "歌手"
+            case .song: return "单曲"
+            case .playlist: return "歌单"
+            case .keyword: return "搜索"
             }
         }
     }
@@ -31,8 +42,17 @@ struct SearchSuggestion: Identifiable, Hashable {
     let text: String
     let query: String
     let kind: Kind
+    /// 副标题：单曲显示歌手、歌手显示别名、歌单显示作者与曲目数
+    let subtitle: String?
 
-    var id: String { "\(kind.rawValue)|\(text)|\(query)" }
+    init(text: String, query: String, kind: Kind, subtitle: String? = nil) {
+        self.text = text
+        self.query = query
+        self.kind = kind
+        self.subtitle = subtitle
+    }
+
+    var id: String { "\(kind.rawValue)|\(text)|\(subtitle ?? "")|\(query)" }
 }
 
 struct SearchService {
@@ -372,7 +392,68 @@ struct SearchService {
 
     // MARK: - 网易云
 
+    private static let wyHeaders = [
+        "Referer": "https://music.163.com/",
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
+    ]
+
+    /// 网易云搜索：优先 cloudsearch（返回 al.picUrl，列表和下载都有封面），失败时回退旧接口。
     private func searchWY(keyword: String, page: Int, limit: Int) async throws -> [MusicTrack] {
+        do {
+            return try await searchWYCloud(keyword: keyword, page: page, limit: limit)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            DebugLog.write("[SEARCH] wy cloudsearch failed: \(error.localizedDescription)")
+        }
+        return try await searchWYLegacy(keyword: keyword, page: page, limit: limit)
+    }
+
+    private func searchWYCloud(keyword: String, page: Int, limit: Int) async throws -> [MusicTrack] {
+        var components = URLComponents(string: "https://music.163.com/api/cloudsearch/pc")
+        components?.queryItems = [
+            URLQueryItem(name: "s", value: keyword),
+            URLQueryItem(name: "type", value: "1"),
+            URLQueryItem(name: "offset", value: String((page - 1) * limit)),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        guard let url = components?.url else { throw AppError.message("网易云搜索地址无效") }
+        let data = try await request(url, headers: Self.wyHeaders)
+        guard let root = try decodeJSON(data) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let list = result["songs"] as? [[String: Any]] else {
+            throw AppError.message("网易云搜索返回格式不正确")
+        }
+        return list.compactMap { item -> MusicTrack? in
+            let songmid = stringValue(item["id"])
+            guard !songmid.isEmpty else { return nil }
+            let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let singers = (item["ar"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            let album = item["al"] as? [String: Any] ?? [:]
+            let albumName = stringValue(album["name"])
+            let albumId = stringValue(album["id"])
+            let duration = doubleValue(item["dt"]) / 1000
+            let interval = Self.formatTime(safeInt(duration))
+            let imageText = stringValue(album["picUrl"])
+            let types = qualityTypes(sizes: [("128k", 1), ("320k", 1), ("flac", 1)])
+            return makeTrack(
+                platform: .wy,
+                songmid: songmid,
+                name: name,
+                singer: singers.joined(separator: "、"),
+                albumName: albumName,
+                albumId: albumId,
+                interval: interval,
+                imageURL: URL(string: imageText),
+                types: types.types,
+                details: types.details,
+                extra: ["copyrightId": item["copyrightId"] ?? ""]
+            )
+        }
+    }
+
+    private func searchWYLegacy(keyword: String, page: Int, limit: Int) async throws -> [MusicTrack] {
         var components = URLComponents(string: "https://music.163.com/api/search/get/web")
         components?.queryItems = [
             URLQueryItem(name: "s", value: keyword),
@@ -382,16 +463,13 @@ struct SearchService {
             URLQueryItem(name: "total", value: "true"),
         ]
         guard let url = components?.url else { throw AppError.message("网易云搜索地址无效") }
-        let data = try await request(url, headers: [
-            "Referer": "https://music.163.com/",
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
-        ])
+        let data = try await request(url, headers: Self.wyHeaders)
         guard let root = try decodeJSON(data) as? [String: Any],
               let result = root["result"] as? [String: Any],
               let list = result["songs"] as? [[String: Any]] else {
             throw AppError.message("网易云搜索返回格式不正确")
         }
-        return list.compactMap { item -> MusicTrack? in
+        var tracks = list.compactMap { item -> MusicTrack? in
             let songmid = stringValue(item["id"])
             guard !songmid.isEmpty else { return nil }
             let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -418,6 +496,37 @@ struct SearchService {
                 extra: ["copyrightId": item["copyrightId"] ?? ""]
             )
         }
+        // 旧接口的 album 没有 picUrl，用歌曲详情接口补封面，保证列表和下载都能拿到图
+        let missing = tracks.filter { $0.imageURL == nil }.map(\.songmid)
+        if !missing.isEmpty, let covers = try? await wyCoverURLs(songIDs: missing) {
+            tracks = tracks.map { track in
+                guard track.imageURL == nil, let cover = covers[track.songmid] else { return track }
+                return track.withImageURL(URL(string: cover))
+            }
+        }
+        return tracks
+    }
+
+    /// 网易云歌曲详情接口批量补封面（id → picUrl），最多一次 50 首。
+    private func wyCoverURLs(songIDs: [String]) async throws -> [String: String] {
+        var result: [String: String] = [:]
+        for chunk in stride(from: 0, to: songIDs.count, by: 50) {
+            let ids = Array(songIDs[chunk..<min(chunk + 50, songIDs.count)])
+            let list = "[" + ids.joined(separator: ",") + "]"
+            var components = URLComponents(string: "https://music.163.com/api/song/detail")
+            components?.queryItems = [URLQueryItem(name: "ids", value: list)]
+            guard let url = components?.url else { continue }
+            let data = try await request(url, headers: Self.wyHeaders)
+            guard let root = try decodeJSON(data) as? [String: Any],
+                  let songs = root["songs"] as? [[String: Any]] else { continue }
+            for song in songs {
+                let id = stringValue(song["id"])
+                let album = song["album"] as? [String: Any] ?? [:]
+                let pic = stringValue(album["picUrl"])
+                if !id.isEmpty, !pic.isEmpty { result[id] = pic }
+            }
+        }
+        return result
     }
 
     // MARK: - 咪咕
@@ -553,7 +662,7 @@ final class CoverService {
     private var cache: [String: URL] = [:]
     /// 失败负缓存带时间戳，避免一次瞬时失败导致整会话不再尝试
     private var failed: [String: Date] = [:]
-    private var coverTasks: [String: Task<URL?, Never>] = [:]
+    private var coverTasks: [String: (token: UUID, task: Task<URL?, Never>)] = [:]
     private let imageCache = NSCache<NSString, UIImage>()
     private let session: URLSession
     private let failureTTL: TimeInterval = 60
@@ -568,6 +677,8 @@ final class CoverService {
     }
 
     func clearCache() {
+        coverTasks.values.forEach { $0.task.cancel() }
+        coverTasks.removeAll()
         cache.removeAll()
         failed.removeAll()
         imageCache.removeAllObjects()
@@ -592,15 +703,25 @@ final class CoverService {
             }
         }
         let sourceURL: URL?
-        if let imageURL = track.imageURL {
+        if let imageURL = track.displayImageURL {
             sourceURL = imageURL
         } else {
             sourceURL = await coverURL(for: track)
         }
         guard let url = sourceURL else { return nil }
-        guard let (data, response) = try? await session.data(from: url),
+        let diskKey = CoverDiskCache.key(for: url)
+        if let data = await CoverDiskCache.shared.data(for: diskKey),
+           let raw = UIImage(data: data) {
+            let image = await raw.byPreparingForDisplay() ?? raw
+            imageCache.setObject(image, forKey: key, cost: cost(of: image))
+            return image
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await LimitedHTTP.data(request, maxBytes: 20 * 1024 * 1024, session: session),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let raw = UIImage(data: data) else { return nil }
+        await CoverDiskCache.shared.store(data, for: diskKey)
         // 在后台把位图解码好，避免播放页首次绘制封面时在主线程解码
         let image = await raw.byPreparingForDisplay() ?? raw
         imageCache.setObject(image, forKey: key, cost: cost(of: image))
@@ -610,18 +731,22 @@ final class CoverService {
     /// KW 搜索结果没有封面字段，需要通过 rid 换取图片地址；KG 已在结果里。
     func coverURL(for track: MusicTrack) async -> URL? {
         if track.platform != .kw {
-            return track.imageURL
+            return track.displayImageURL
         }
         if let cached = cache[track.id] { return cached }
         if let failedAt = failed[track.id], Date().timeIntervalSince(failedAt) < failureTTL { return nil }
         // 同一首歌的并发封面请求合并为一次网络请求
-        if let task = coverTasks[track.id] { return await task.value }
+        if let entry = coverTasks[track.id] { return await entry.task.value }
+        let token = UUID()
         let task = Task { [weak self] in
             await self?.fetchCoverURL(for: track) ?? nil
         }
-        coverTasks[track.id] = task
+        coverTasks[track.id] = (token, task)
         let url = await task.value
-        coverTasks.removeValue(forKey: track.id)
+        // 只清理自己登记的那次请求：期间可能已被 clearCache 清掉并重新发起
+        if coverTasks[track.id]?.token == token {
+            coverTasks.removeValue(forKey: track.id)
+        }
         return url
     }
 
@@ -1455,26 +1580,89 @@ extension SearchService {
 // MARK: - Search suggestions
 
 extension SearchService {
-    /// 输入预测：优先走平台补全接口，失败时退回该平台搜索结果。
+    private struct SuggestionBuckets {
+        var songs: [SearchSuggestion] = []
+        var artists: [SearchSuggestion] = []
+        var playlists: [SearchSuggestion] = []
+        var isEmpty: Bool { songs.isEmpty && artists.isEmpty && playlists.isEmpty }
+    }
+
+    /// 输入预测：优先走平台补全接口（单曲 / 歌手 / 歌单），缺失单曲时补搜单曲，
+    /// 避免列表清一色是歌手；接口不可用时退回该平台的歌曲 / 歌手 / 歌单搜索结果。
     func suggestions(platform: MusicPlatform, keyword: String, limit: Int = 10) async -> [SearchSuggestion] {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard !trimmed.isEmpty, limit > 0 else { return [] }
 
-        let remote: [SearchSuggestion]
+        var native: SuggestionBuckets?
+        var prefetchedPlaylists: [PlaylistResult]?
         switch platform {
         case .tx:
-            remote = await txSuggestions(keyword: trimmed, limit: limit)
+            // QQ 补全接口不含歌单：歌单搜索与补全请求并发，避免预测结果多等一个网络往返
+            async let bucketsTask = txSuggestionBuckets(keyword: trimmed)
+            async let playlistsTask = searchPlaylists(platform: .tx, keyword: trimmed, page: 1, limit: 3)
+            native = await bucketsTask
+            prefetchedPlaylists = (try? await playlistsTask) ?? []
         case .wy:
-            remote = await wySuggestions(keyword: trimmed, limit: limit)
+            native = await wySuggestionBuckets(keyword: trimmed)
         case .kw, .kg, .mg:
-            remote = []
+            native = nil
         }
         if Task.isCancelled { return [] }
-        if !remote.isEmpty { return dedupeSuggestions(remote, limit: limit) }
+
+        if var buckets = native, !buckets.isEmpty {
+            // 平台补全有时只返回歌手，或缺少歌单（如 QQ 补全接口不含歌单）：
+            // 用搜索接口补齐缺失的分类，保证预测内容更全面
+            if buckets.songs.isEmpty, buckets.playlists.isEmpty {
+                // 单曲与歌单都缺失时两个补充请求并发
+                async let songsTask = search(platform: platform, keyword: trimmed, page: 1, limit: 6)
+                async let listsTask = searchPlaylists(platform: platform, keyword: trimmed, page: 1, limit: 3)
+                let songs = (try? await songsTask) ?? []
+                buckets.songs = songs.map(songSuggestion).filter { !$0.text.isEmpty }
+                buckets.playlists = ((try? await listsTask) ?? []).compactMap(playlistSuggestion)
+            } else if buckets.songs.isEmpty {
+                let songs = (try? await search(platform: platform, keyword: trimmed, page: 1, limit: 6)) ?? []
+                buckets.songs = songs.map(songSuggestion).filter { !$0.text.isEmpty }
+            } else if buckets.playlists.isEmpty {
+                let lists: [PlaylistResult]
+                if let prefetchedPlaylists {
+                    lists = prefetchedPlaylists
+                } else {
+                    lists = (try? await searchPlaylists(platform: platform, keyword: trimmed, page: 1, limit: 3)) ?? []
+                }
+                buckets.playlists = lists.compactMap(playlistSuggestion)
+            }
+            if Task.isCancelled { return [] }
+            return mergeSuggestions(buckets, limit: limit)
+        }
         return await fallbackSuggestions(platform: platform, keyword: trimmed, limit: limit)
     }
 
-    private func txSuggestions(keyword: String, limit: Int) async -> [SearchSuggestion] {
+    private func playlistSuggestion(from playlist: PlaylistResult) -> SearchSuggestion? {
+        let name = playlist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        var details: [String] = []
+        if !playlist.author.isEmpty { details.append(playlist.author) }
+        if playlist.trackCount > 0 { details.append("\(playlist.trackCount) 首") }
+        return SearchSuggestion(
+            text: name,
+            query: name,
+            kind: .playlist,
+            subtitle: details.isEmpty ? nil : details.joined(separator: " · ")
+        )
+    }
+
+    private func songSuggestion(from track: MusicTrack) -> SearchSuggestion {
+        let name = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let singer = track.singer.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SearchSuggestion(
+            text: name,
+            query: singer.isEmpty ? name : "\(name) \(singer)",
+            kind: .song,
+            subtitle: singer.isEmpty ? nil : singer
+        )
+    }
+
+    private func txSuggestionBuckets(keyword: String) async -> SuggestionBuckets {
         var components = URLComponents(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")
         components?.queryItems = [
             URLQueryItem(name: "key", value: keyword),
@@ -1488,45 +1676,46 @@ extension SearchService {
             URLQueryItem(name: "platform", value: "yqq.json"),
             URLQueryItem(name: "needNewCode", value: "0"),
         ]
-        guard let url = components?.url else { return [] }
+        guard let url = components?.url else { return SuggestionBuckets() }
         do {
             let data = try await request(url, headers: ["Referer": "https://y.qq.com/"])
             guard let root = try decodeJSON(data) as? [String: Any],
-                  let payload = root["data"] as? [String: Any] else { return [] }
-            var result: [SearchSuggestion] = []
-
-            let singers = (payload["singer"] as? [String: Any])?["itemlist"] as? [[String: Any]] ?? []
-            for item in singers {
-                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { continue }
-                result.append(SearchSuggestion(text: name, query: name, kind: .artist))
-            }
+                  let payload = root["data"] as? [String: Any] else { return SuggestionBuckets() }
+            var buckets = SuggestionBuckets()
 
             let songs = (payload["song"] as? [String: Any])?["itemlist"] as? [[String: Any]] ?? []
             for item in songs {
                 let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty else { continue }
                 let singer = stringValue(item["singer"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let text = singer.isEmpty ? name : "\(singer) \(name)"
-                let query = singer.isEmpty ? name : "\(name) \(singer)"
-                result.append(SearchSuggestion(text: text, query: query, kind: .song))
+                buckets.songs.append(SearchSuggestion(
+                    text: name,
+                    query: singer.isEmpty ? name : "\(name) \(singer)",
+                    kind: .song,
+                    subtitle: singer.isEmpty ? nil : singer
+                ))
             }
-            return addingArtistAll(result, limit: limit)
-        } catch is CancellationError {
-            return []
+
+            let singers = (payload["singer"] as? [String: Any])?["itemlist"] as? [[String: Any]] ?? []
+            for item in singers {
+                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                buckets.artists.append(SearchSuggestion(text: name, query: name, kind: .artist))
+            }
+            return buckets
         } catch {
-            return []
+            return SuggestionBuckets()
         }
     }
 
-    private func wySuggestions(keyword: String, limit: Int) async -> [SearchSuggestion] {
-        guard let url = URL(string: "https://music.163.com/api/search/suggest/web") else { return [] }
+    private func wySuggestionBuckets(keyword: String) async -> SuggestionBuckets {
+        guard let url = URL(string: "https://music.163.com/api/search/suggest/web") else { return SuggestionBuckets() }
         var components = URLComponents()
         components.queryItems = [
             URLQueryItem(name: "s", value: keyword),
-            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "limit", value: "10"),
         ]
-        guard let body = components.percentEncodedQuery?.data(using: .utf8) else { return [] }
+        guard let body = components.percentEncodedQuery?.data(using: .utf8) else { return SuggestionBuckets() }
         do {
             let data = try await request(
                 url,
@@ -1538,80 +1727,139 @@ extension SearchService {
                 body: body
             )
             guard let root = try decodeJSON(data) as? [String: Any],
-                  let result = root["result"] as? [String: Any] else { return [] }
-            var suggestions: [SearchSuggestion] = []
-
-            let artists = result["artists"] as? [[String: Any]] ?? []
-            for item in artists {
-                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { continue }
-                suggestions.append(SearchSuggestion(text: name, query: name, kind: .artist))
-            }
+                  let result = root["result"] as? [String: Any] else { return SuggestionBuckets() }
+            var buckets = SuggestionBuckets()
 
             let songs = result["songs"] as? [[String: Any]] ?? []
             for item in songs {
                 let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty else { continue }
-                let singerNames = (item["artists"] as? [[String: Any]] ?? [])
+                let singer = (item["artists"] as? [[String: Any]] ?? [])
                     .compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
-                let singer = singerNames.joined(separator: "、")
-                let text = singer.isEmpty ? name : "\(singer) \(name)"
-                let query = singer.isEmpty ? name : "\(name) \(singer)"
-                suggestions.append(SearchSuggestion(text: text, query: query, kind: .song))
+                    .joined(separator: "、")
+                buckets.songs.append(SearchSuggestion(
+                    text: name,
+                    query: singer.isEmpty ? name : "\(name) \(singer)",
+                    kind: .song,
+                    subtitle: singer.isEmpty ? nil : singer
+                ))
             }
-            return addingArtistAll(suggestions, limit: limit)
-        } catch is CancellationError {
-            return []
+
+            let artists = result["artists"] as? [[String: Any]] ?? []
+            for item in artists {
+                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                let alias = (item["alias"] as? [Any] ?? [])
+                    .map { stringValue($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .prefix(2)
+                    .joined(separator: " / ")
+                buckets.artists.append(SearchSuggestion(
+                    text: name,
+                    query: name,
+                    kind: .artist,
+                    subtitle: alias.isEmpty ? nil : alias
+                ))
+            }
+
+            let playlists = result["playlists"] as? [[String: Any]] ?? []
+            for item in playlists {
+                let name = stringValue(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                let creator = stringValue((item["creator"] as? [String: Any])?["nickname"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let count = intValue(item["trackCount"])
+                var details: [String] = []
+                if !creator.isEmpty { details.append(creator) }
+                if count > 0 { details.append("\(count) 首") }
+                buckets.playlists.append(SearchSuggestion(
+                    text: name,
+                    query: name,
+                    kind: .playlist,
+                    subtitle: details.isEmpty ? nil : details.joined(separator: " · ")
+                ))
+            }
+            return buckets
         } catch {
-            return []
+            return SuggestionBuckets()
         }
     }
 
     private func fallbackSuggestions(platform: MusicPlatform, keyword: String, limit: Int) async -> [SearchSuggestion] {
-        async let artistsTask = try? await searchArtists(platform: platform, keyword: keyword, page: 1, limit: 5)
-        async let songsTask = try? await search(platform: platform, keyword: keyword, page: 1, limit: 6)
-        let (artists, songs) = await (artistsTask ?? [], songsTask ?? [])
         guard !Task.isCancelled else { return [] }
-        var result: [SearchSuggestion] = []
+        async let songsTask = try? await search(platform: platform, keyword: keyword, page: 1, limit: 8)
+        async let artistsTask = try? await searchArtists(platform: platform, keyword: keyword, page: 1, limit: 4)
+        async let playlistsTask = try? await searchPlaylists(platform: platform, keyword: keyword, page: 1, limit: 4)
+        let (songs, artists, playlists) = await (songsTask ?? [], artistsTask ?? [], playlistsTask ?? [])
+        guard !Task.isCancelled else { return [] }
 
+        var buckets = SuggestionBuckets()
+        buckets.songs = songs.map(songSuggestion).filter { !$0.text.isEmpty }
         for artist in artists {
             let name = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
-            result.append(SearchSuggestion(text: name, query: name, kind: .artist))
+            buckets.artists.append(SearchSuggestion(text: name, query: name, kind: .artist))
         }
-        for track in songs {
-            let name = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { continue }
-            let singer = track.singer.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = singer.isEmpty ? name : "\(singer) \(name)"
-            let query = singer.isEmpty ? name : "\(name) \(singer)"
-            result.append(SearchSuggestion(text: text, query: query, kind: .song))
-        }
-        return addingArtistAll(result, limit: limit)
+        buckets.playlists = playlists.compactMap(playlistSuggestion)
+        return mergeSuggestions(buckets, limit: limit)
     }
 
-    private func addingArtistAll(_ items: [SearchSuggestion], limit: Int) -> [SearchSuggestion] {
-        // “全部歌曲”紧跟对应歌手插入，避免追加到末尾后被 limit 截掉
+    /// 均衡合并各类预测：每轮 2 首单曲 + 1 位歌手（前两位附“全部歌曲”）+ 1 个歌单，
+    /// 避免某一类（尤其是歌手）过多把单曲 / 歌单挤出列表。
+    private func mergeSuggestions(_ buckets: SuggestionBuckets, limit: Int) -> [SearchSuggestion] {
+        let songs = dedupe(buckets.songs)
+        let artists = dedupe(buckets.artists)
+        let playlists = dedupe(buckets.playlists)
+
         var result: [SearchSuggestion] = []
-        var artistCount = 0
-        for item in items {
-            result.append(item)
-            if item.kind == .artist, artistCount < 2 {
-                artistCount += 1
-                result.append(SearchSuggestion(text: "\(item.text)全部歌曲", query: item.query, kind: .keyword))
-            }
+        var songIndex = 0
+        var artistIndex = 0
+        var playlistIndex = 0
+        var artistAllCount = 0
+
+        func appendSong() -> Bool {
+            guard songIndex < songs.count, result.count < limit else { return false }
+            result.append(songs[songIndex])
+            songIndex += 1
+            return true
         }
-        return dedupeSuggestions(result, limit: limit)
+        func appendPlaylist() -> Bool {
+            guard playlistIndex < playlists.count, result.count < limit else { return false }
+            result.append(playlists[playlistIndex])
+            playlistIndex += 1
+            return true
+        }
+        func appendArtist() -> Bool {
+            guard artistIndex < artists.count, result.count < limit else { return false }
+            let artist = artists[artistIndex]
+            artistIndex += 1
+            result.append(artist)
+            if artistAllCount < 2, result.count < limit {
+                artistAllCount += 1
+                result.append(SearchSuggestion(text: "\(artist.text)全部歌曲", query: artist.query, kind: .keyword))
+            }
+            return true
+        }
+
+        while result.count < limit {
+            var progressed = false
+            if appendSong() { progressed = true }
+            if appendSong() { progressed = true }
+            if appendArtist() { progressed = true }
+            if appendPlaylist() { progressed = true }
+            if !progressed { break }
+        }
+        return result
     }
 
-    private func dedupeSuggestions(_ items: [SearchSuggestion], limit: Int) -> [SearchSuggestion] {
+    private func dedupe(_ items: [SearchSuggestion]) -> [SearchSuggestion] {
         var seen = Set<String>()
         var result: [SearchSuggestion] = []
         for item in items {
-            guard seen.insert(item.text).inserted else { continue }
+            let key = "\(item.text.lowercased())|\(item.subtitle?.lowercased() ?? "")"
+            guard seen.insert(key).inserted else { continue }
             result.append(item)
-            if result.count >= limit { break }
         }
         return result
     }

@@ -141,19 +141,6 @@
 			path = Player;
 			sourceTree = "<group>";
 		};
-		AA0000000000000000000017 /* Lyrics */ = {
-			isa = PBXGroup;
-			children = (
-				AA000000000000000000011B /* LyricsModels.swift */,
-				AA000000000000000000011C /* LyricsParser.swift */,
-				AA000000000000000000011D /* LyricsProvider.swift */,
-				AA000000000000000000011E /* LyricsController.swift */,
-				AA000000000000000000011F /* KaraokeLyricsView.swift */,
-				AA0000000000000000000120 /* AudioEnergyAnalyzer.swift */,
-			);
-			path = Lyrics;
-			sourceTree = "<group>";
-		};
 		AA0000000000000000000015 /* Views */ = {
 			isa = PBXGroup;
 			children = (
@@ -179,6 +166,19 @@
 				AA0000000000000000000112 /* Info.plist */,
 			);
 			path = Resources;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000017 /* Lyrics */ = {
+			isa = PBXGroup;
+			children = (
+				AA000000000000000000011B /* LyricsModels.swift */,
+				AA000000000000000000011C /* LyricsParser.swift */,
+				AA000000000000000000011D /* LyricsProvider.swift */,
+				AA000000000000000000011E /* LyricsController.swift */,
+				AA000000000000000000011F /* KaraokeLyricsView.swift */,
+				AA0000000000000000000120 /* AudioEnergyAnalyzer.swift */,
+			);
+			path = Lyrics;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -383,9 +383,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
-				DEVELOPMENT_TEAM = HPH2KZ4F79;
+				CURRENT_PROJECT_VERSION = 14;
+				DEVELOPMENT_TEAM = A4B6B8P2BS;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SONORA/Resources/Info.plist;
@@ -394,9 +395,10 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.owen.SONORA;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -407,9 +409,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 13;
-				DEVELOPMENT_TEAM = HPH2KZ4F79;
+				CURRENT_PROJECT_VERSION = 14;
+				DEVELOPMENT_TEAM = A4B6B8P2BS;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SONORA/Resources/Info.plist;
@@ -418,9 +421,10 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.owen.SONORA;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

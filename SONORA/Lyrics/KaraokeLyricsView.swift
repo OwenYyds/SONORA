@@ -76,6 +76,8 @@ final class KaraokeLyricsUIView: UIView {
     private var autoAlignResumeAt: CFTimeInterval = 0
     private var blurLoadingIndices: Set<Int> = []
     private var blurTasks: [Int: Task<Void, Never>] = [:]
+    /// 每行模糊任务的代次：旧任务完成时若该行已重新入队，不能误删新任务的记录
+    private var blurTaskTokens: [Int: UUID] = [:]
     private var visibleNodeIndices: Set<Int> = []
     /// 全屏转场期间宽度变化被延后，转场结束后需要重建布局
     private var needsRebuildAfterTransition = false
@@ -134,6 +136,7 @@ final class KaraokeLyricsUIView: UIView {
 
     deinit {
         displayLink?.invalidate()
+        blurTasks.values.forEach { $0.cancel() }
     }
 
     // MARK: - Public
@@ -187,6 +190,7 @@ final class KaraokeLyricsUIView: UIView {
         blurTasks.values.forEach { $0.cancel() }
         blurTasks.removeAll()
         blurLoadingIndices.removeAll()
+        blurTaskTokens.removeAll()
     }
 
     func update(document: LyricsDocument, player: PlayerEngine, isActive: Bool, showsTranslation: Bool) {
@@ -356,6 +360,7 @@ final class KaraokeLyricsUIView: UIView {
             // 滚出视口后取消仍在排队的模糊生成
             blurTasks.removeValue(forKey: index)?.cancel()
             blurLoadingIndices.remove(index)
+            blurTaskTokens.removeValue(forKey: index)
         }
         for index in newVisible {
             guard index < lineNodes.count else { continue }
@@ -370,15 +375,19 @@ final class KaraokeLyricsUIView: UIView {
     private func enqueueBlurGeneration(for node: LyricLineNode, index: Int) {
         blurLoadingIndices.insert(index)
         let token = blurToken
+        let taskToken = UUID()
+        blurTasks[index]?.cancel()
+        blurTaskTokens[index] = taskToken
         let view = self
         let task = Task.detached(priority: .utility) { [weak view, weak node] in
             guard let view, let node, !Task.isCancelled else { return }
             let images = node.makeBlurredImages()
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard view.blurToken == token else { return }
+                guard view.blurToken == token, view.blurTaskTokens[index] == taskToken else { return }
                 view.blurTasks.removeValue(forKey: index)
                 view.blurLoadingIndices.remove(index)
+                view.blurTaskTokens.removeValue(forKey: index)
                 guard !Task.isCancelled else { return }
                 if images.isEmpty {
                     node.markBlurGenerationFailed()

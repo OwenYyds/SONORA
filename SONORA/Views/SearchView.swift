@@ -45,7 +45,9 @@ struct SearchView: View {
     @FocusState private var isSearchFocused: Bool
     @State private var suggestions: [SearchSuggestion] = []
     @State private var suggestionsVisible = false
+    @State private var history: [String] = []
     @State private var suggestionTask: Task<Void, Never>?
+    @State private var suggestionGeneration = 0
     @State private var results: [MusicTrack] = []
     @State private var isSearching = false
     @State private var isLoadingMore = false
@@ -76,6 +78,14 @@ struct SearchView: View {
     private var showSuggestions: Bool {
         suggestionsVisible && !trimmedKeyword.isEmpty && !suggestions.isEmpty
     }
+
+    /// 搜索框为空且聚焦时展示最近搜索
+    private var showHistory: Bool {
+        isSearchFocused && trimmedKeyword.isEmpty && !history.isEmpty
+    }
+
+    private static let historyKey = "lx.searchHistory"
+    private static let historyLimit = 12
 
     /// 切换音源后保留当前关键词和结果，直接用新音源重新搜索。
     private func rerunSearchIfNeeded(source: SearchSource? = nil) {
@@ -130,6 +140,8 @@ struct SearchView: View {
 
                     if showSuggestions {
                         suggestionPanel
+                    } else if showHistory {
+                        historyPanel
                     }
                 }
             }
@@ -159,6 +171,7 @@ struct SearchView: View {
                     scheduleSuggestions(for: keyword)
                 } else {
                     suggestionTask?.cancel()
+                    suggestionGeneration &+= 1
                     // 给预测行点击留出处理时间：全局键盘收起手势会同时触发 resign。
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 150_000_000)
@@ -169,6 +182,14 @@ struct SearchView: View {
                 }
             }
             .task {
+                if history.isEmpty,
+                   let stored = UserDefaults.standard.stringArray(forKey: Self.historyKey) {
+                    let sanitized = Self.sanitizeHistory(stored)
+                    history = sanitized
+                    if sanitized != stored {
+                        UserDefaults.standard.set(sanitized, forKey: Self.historyKey)
+                    }
+                }
                 #if DEBUG
                 if let qualityValue = ProcessInfo.processInfo.environment["LX_AUTO_QUALITY"],
                    let autoQuality = AudioQuality(rawValue: qualityValue) {
@@ -240,14 +261,24 @@ struct SearchView: View {
                 }
             }
             .onDisappear {
-                suggestionTask?.cancel()
-                suggestionsVisible = false
+                dismissSuggestions()
             }
         }
     }
 
-    private func scheduleSuggestions(for text: String) {
+    /// 取消在途预测并隐藏面板；代次自增让已经拿到结果的任务也无法写回。
+    private func dismissSuggestions() {
         suggestionTask?.cancel()
+        suggestionTask = nil
+        suggestionGeneration &+= 1
+        suggestionsVisible = false
+        suggestions = []
+    }
+
+    private func scheduleSuggestions(for text: String, sourceOverride: SearchSource? = nil) {
+        suggestionTask?.cancel()
+        suggestionGeneration &+= 1
+        let generation = suggestionGeneration
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isSearchFocused, !trimmed.isEmpty else {
             suggestionsVisible = false
@@ -255,31 +286,171 @@ struct SearchView: View {
             return
         }
         suggestionsVisible = true
-        let platform = currentSource.platform
+        let source = sourceOverride ?? currentSource
         suggestionTask = Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             let items = await SearchService.shared.suggestions(
-                platform: platform,
+                platform: source.platform,
                 keyword: trimmed,
                 limit: 10
             )
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard self.trimmedKeyword == trimmed else { return }
+                // 关键词、音源或聚焦状态已变化时丢弃过期结果
+                guard self.suggestionGeneration == generation,
+                      self.isSearchFocused,
+                      self.trimmedKeyword == trimmed else { return }
                 self.suggestions = items
             }
         }
     }
 
     private func selectSuggestion(_ suggestion: SearchSuggestion) {
-        suggestionTask?.cancel()
-        suggestionsVisible = false
-        suggestions = []
+        dismissSuggestions()
         isSearchFocused = false
+        recordHistory(suggestion.query)
+        let targetScope: SearchScope = suggestion.kind == .playlist ? .playlists : .songs
         keyword = suggestion.query
         clearResults()
+        if scope != targetScope {
+            // onChange(of: scope) 会用新关键词自动发起搜索
+            scope = targetScope
+        } else {
+            Task { await search(reset: true) }
+        }
+    }
+
+    // MARK: - 最近搜索
+
+    private func recordHistory(_ raw: String) {
+        let text = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        guard !text.isEmpty else { return }
+        let items = Self.sanitizeHistory([text] + history)
+        history = items
+        UserDefaults.standard.set(items, forKey: Self.historyKey)
+    }
+
+    /// 去空白、去重（忽略大小写）、截断超长条目并限制条数，避免脏数据让历史列表出现重复行。
+    private static func sanitizeHistory(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in raw {
+            let text = String(item.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+            guard !text.isEmpty else { continue }
+            let key = text.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            result.append(text)
+            if result.count >= historyLimit { break }
+        }
+        return result
+    }
+
+    private func removeHistory(_ text: String) {
+        history.removeAll { $0 == text }
+        UserDefaults.standard.set(history, forKey: Self.historyKey)
+    }
+
+    private func clearHistory() {
+        history = []
+        UserDefaults.standard.removeObject(forKey: Self.historyKey)
+    }
+
+    private func selectHistory(_ text: String) {
+        dismissSuggestions()
+        isSearchFocused = false
+        recordHistory(text)
+        keyword = text
+        clearResults()
         Task { await search(reset: true) }
+    }
+
+    private var historyPanel: some View {
+        let shown = Array(history.prefix(6))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("最近搜索")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                Spacer()
+                Button("清空") { clearHistory() }
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+
+            ForEach(shown, id: \.self) { item in
+                HStack(spacing: 0) {
+                    Button {
+                        selectHistory(item)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                                .frame(width: 20)
+                            Text(item)
+                                .font(.system(size: 16))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        removeHistory(item)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                            .frame(width: 36, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除搜索记录")
+                }
+                if item != shown.last {
+                    Divider().padding(.leading, 46)
+                }
+            }
+        }
+        .padding(.bottom, 4)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+        .zIndex(20)
+    }
+
+    // MARK: - 输入预测
+
+    private func suggestionRowHeight(_ item: SearchSuggestion) -> CGFloat {
+        (item.subtitle?.isEmpty ?? true) ? 46 : 56
+    }
+
+    private func suggestionTint(_ kind: SearchSuggestion.Kind) -> Color {
+        switch kind {
+        case .song: return AM.accent
+        case .artist: return Color(red: 0.95, green: 0.45, blue: 0.25)
+        case .playlist: return Color(red: 0.25, green: 0.55, blue: 0.95)
+        case .keyword: return Color(uiColor: .secondaryLabel)
+        }
+    }
+
+    private var suggestionPanelHeight: CGFloat {
+        min(suggestions.reduce(CGFloat(0)) { $0 + suggestionRowHeight($1) }, 380)
     }
 
     private var suggestionPanel: some View {
@@ -289,25 +460,43 @@ struct SearchView: View {
                     Button {
                         selectSuggestion(item)
                     } label: {
-                        HStack(spacing: 0) {
-                            Text(item.text)
-                                .font(.system(size: 16))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
+                        HStack(spacing: 10) {
+                            Image(systemName: item.kind.symbol)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(suggestionTint(item.kind))
+                                .frame(width: 20)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.text)
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if let subtitle = item.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color(uiColor: .secondaryLabel))
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Text(item.kind.title)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                         }
                         .padding(.horizontal, 16)
-                        .frame(height: 46)
+                        .frame(height: suggestionRowHeight(item))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     if item.id != suggestions.last?.id {
-                        Divider().padding(.leading, 16)
+                        Divider().padding(.leading, 46)
                     }
                 }
             }
         }
-        .frame(height: min(CGFloat(suggestions.count) * 46, 360))
+        .frame(height: suggestionPanelHeight)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -334,18 +523,15 @@ struct SearchView: View {
                 .submitLabel(.search)
                 .focused($isSearchFocused)
                 .onSubmit {
-                    suggestionTask?.cancel()
-                    suggestionsVisible = false
-                    suggestions = []
+                    dismissSuggestions()
                     isSearchFocused = false
+                    recordHistory(trimmedKeyword)
                     Task { await search(reset: true) }
                 }
 
             if !keyword.isEmpty {
                 Button {
-                    suggestionTask?.cancel()
-                    suggestionsVisible = false
-                    suggestions = []
+                    dismissSuggestions()
                     keyword = ""
                     clearResults()
                 } label: {
@@ -365,11 +551,10 @@ struct SearchView: View {
                 ForEach(SearchSource.allCases) { item in
                     Button {
                         searchSourceRaw = item.rawValue
-                        suggestionsVisible = false
                         suggestions = []
                         // 显式把目标音源传下去，避免 Menu 闭包捕获旧 @AppStorage 值时搜错源。
                         rerunSearchIfNeeded(source: item)
-                        if isSearchFocused { scheduleSuggestions(for: keyword) }
+                        scheduleSuggestions(for: keyword, sourceOverride: item)
                     } label: {
                         if item.rawValue == searchSourceRaw {
                             Label(item.title, systemImage: "checkmark")
@@ -555,6 +740,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private func trackRow(_ track: MusicTrack) -> some View {
+        let downloaded = downloads.isDownloaded(track)
         HStack(spacing: 12) {
             TrackCover(track: track, size: AM.rowCoverSize, cornerRadius: AM.coverCorner)
 
@@ -571,7 +757,7 @@ struct SearchView: View {
 
             Spacer(minLength: 8)
 
-            if downloads.isDownloaded(track) {
+            if downloaded {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 14))
                     .foregroundStyle(AM.accent)
@@ -602,11 +788,11 @@ struct SearchView: View {
                     Task { await downloads.enqueue(track: track, source: sources) }
                 } label: {
                     Label(
-                        downloads.isDownloaded(track) ? "已下载" : "下载",
-                        systemImage: downloads.isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle"
+                        downloaded ? "已下载" : "下载",
+                        systemImage: downloaded ? "arrow.down.circle.fill" : "arrow.down.circle"
                     )
                 }
-                .disabled(downloads.isDownloading(track) || downloads.isDownloaded(track))
+                .disabled(downloaded || downloads.isDownloading(track))
 
                 Button {
                     trackForPlaylist = track
@@ -614,7 +800,7 @@ struct SearchView: View {
                     Label("添加到歌单", systemImage: "text.badge.plus")
                 }
 
-                if downloads.isDownloaded(track) {
+                if downloaded {
                     ShareSongButton(track: track)
                 }
 
@@ -817,14 +1003,18 @@ struct SearchView: View {
                 }
             }
             while let (trackID, url) = await group.next() {
+                // 已开始新的搜索：停止为过期结果继续补封面
+                if searchToken != token {
+                    group.cancelAll()
+                    return
+                }
                 // 结果列表可能已重排/过滤，按 id 定位而不是按下标
                 if let url,
-                   searchToken == token,
                    let index = results.firstIndex(where: { $0.id == trackID }),
                    results[index].imageURL == nil {
                     results[index].imageURL = url
                 }
-                if !Task.isCancelled, nextIndex < targets.count {
+                if !Task.isCancelled, searchToken == token, nextIndex < targets.count {
                     let track = targets[nextIndex]
                     nextIndex += 1
                     group.addTask {
@@ -898,11 +1088,14 @@ struct SearchPlaylistView: View {
                 } else {
                     List {
                         Section {
-                            AMPlayShuffleBar(
-                                isEnabled: !tracks.isEmpty,
-                                onPlay: { playAll() },
-                                onShuffle: { shuffleAll() }
-                            )
+                            HStack(spacing: 12) {
+                                AMPlayShuffleBar(
+                                    isEnabled: !tracks.isEmpty,
+                                    onPlay: { playAll() },
+                                    onShuffle: { shuffleAll() }
+                                )
+                                BatchDownloadButton(tracks: tracks, listName: "该歌单")
+                            }
                             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
@@ -977,6 +1170,7 @@ struct SearchPlaylistView: View {
                     errorMessage = nil
                 }
             }
+            .downloadErrorTip(downloads)
     }
 
     private func row(_ track: MusicTrack) -> some View {
@@ -1015,9 +1209,14 @@ struct SearchPlaylistView: View {
                 Button {
                     Task { await download(track) }
                 } label: {
-                    Label(downloads.isDownloaded(track) ? "已下载" : "下载", systemImage: downloads.isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
+                    let downloaded = downloads.isDownloaded(track)
+                    let downloading = downloads.isDownloading(track)
+                    Label(
+                        downloaded ? "已下载" : (downloading ? "下载中" : "下载"),
+                        systemImage: downloaded ? "arrow.down.circle.fill" : "arrow.down.circle"
+                    )
                 }
-                .disabled(downloadingID != nil || downloads.isDownloaded(track))
+                .disabled(downloadingID != nil || downloads.isDownloaded(track) || downloads.isDownloading(track))
                 Button {
                     trackForPlaylist = track
                 } label: {
@@ -1070,12 +1269,15 @@ struct SearchPlaylistView: View {
 
     /// 滚动到底部时继续加载
     private func loadMore() async {
-        guard hasMore, !isLoadingMore else { return }
+        guard hasMore, !isLoadingMore, !isSaving else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }
+        let targetPage = page + 1
         do {
-            let next = try await SearchService.shared.playlistSongs(playlist, page: page + 1, limit: pageSize)
-            page += 1
+            let next = try await SearchService.shared.playlistSongs(playlist, page: targetPage, limit: pageSize)
+            // 收藏歌单等操作可能已经推进了分页，丢弃过期结果
+            guard targetPage == page + 1 else { return }
+            page = targetPage
             let existing = Set(tracks.map(\.id))
             let fresh = next.filter { !existing.contains($0.id) }
             hasMore = next.count >= pageSize && !fresh.isEmpty
@@ -1100,24 +1302,39 @@ struct SearchPlaylistView: View {
         var all = tracks
         var nextPage = page
         var more = hasMore
+        var incomplete = false
         while more, nextPage < 30 {
-            guard let chunk = try? await SearchService.shared.playlistSongs(
-                playlist, page: nextPage + 1, limit: pageSize
-            ) else { break }
-            nextPage += 1
-            let existing = Set(all.map(\.id))
-            let fresh = chunk.filter { !existing.contains($0.id) }
-            if fresh.isEmpty { break }
-            all.append(contentsOf: fresh)
-            more = chunk.count >= pageSize
+            do {
+                let chunk = try await SearchService.shared.playlistSongs(
+                    playlist, page: nextPage + 1, limit: pageSize
+                )
+                nextPage += 1
+                let existing = Set(all.map(\.id))
+                let fresh = chunk.filter { !existing.contains($0.id) }
+                if fresh.isEmpty { break }
+                all.append(contentsOf: fresh)
+                more = chunk.count >= pageSize
+            } catch {
+                incomplete = true
+                break
+            }
         }
+        if more, nextPage >= 30 { incomplete = true }
 
         let target = playlists.create(name: playlist.name)
         playlists.add(all, to: target.id)
         tracks = all
-        page = nextPage
+        page = max(page, nextPage)
         hasMore = more
-        TipCenter.shared.show("已收藏《\(playlist.name)》· \(all.count) 首", symbol: "heart.fill", tint: AM.accent)
+        if incomplete {
+            TipCenter.shared.show(
+                "已收藏《\(playlist.name)》· \(all.count) 首（其余歌曲未加载）",
+                symbol: "heart.fill",
+                tint: AM.accent
+            )
+        } else {
+            TipCenter.shared.show("已收藏《\(playlist.name)》· \(all.count) 首", symbol: "heart.fill", tint: AM.accent)
+        }
     }
 
     private func playAll() {
@@ -1132,8 +1349,7 @@ struct SearchPlaylistView: View {
         guard downloadingID == nil else { return }
         downloadingID = track.id
         defer { downloadingID = nil }
-        await sources.reloadIfNeeded()
+        // 入队失败（未加载音源等）由 downloads.errorMessage 与 .downloadErrorTip 统一提示
         await downloads.enqueue(track: track, source: sources)
-        if let error = downloads.errorMessage { errorMessage = error }
     }
 }

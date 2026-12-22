@@ -128,6 +128,11 @@ final class ArtistArtworkService {
         return nil
     }
 
+    /// 清空内存中的头像地址（持久化的查询结果保留，避免重复请求各平台搜索接口）
+    func clearMemory() {
+        memory.removeAll()
+    }
+
     func artwork(for name: String) async -> URL? {
         let key = name.trimmingCharacters(in: .whitespaces)
         guard !key.isEmpty else { return nil }
@@ -148,6 +153,8 @@ final class ArtistArtworkService {
                 })?.imageURL {
                     memory[key] = url
                     var dict = stored
+                    // 防止长期使用后 UserDefaults 字典无限增长
+                    if dict.count > 300 { dict.removeAll() }
                     dict[key] = url.absoluteString
                     stored = dict
                     return url
@@ -161,6 +168,7 @@ final class ArtistArtworkService {
         // 只有至少一个平台成功返回且确实没有匹配时才写负缓存；网络全失败下次仍可重试
         if hadSuccessfulResponse {
             var dict = stored
+            if dict.count > 300 { dict.removeAll() }
             dict[key] = ""
             stored = dict
         }
@@ -181,8 +189,15 @@ enum LibraryPage: Hashable {
 
 @MainActor
 final class LibrarySnapshotCache {
+    static let shared = LibrarySnapshotCache()
+
     private var key: Int?
     private var value = LibrarySnapshot(songs: [])
+
+    func clear() {
+        key = nil
+        value = LibrarySnapshot(songs: [])
+    }
 
     func snapshot(playlists: [UserPlaylist], downloads: [DownloadRecord]) -> LibrarySnapshot {
         // 只比较 id/count 会在“删除一首又加入一首”等场景命中旧缓存；
@@ -214,12 +229,6 @@ struct LibraryView: View {
     @EnvironmentObject private var chrome: BottomChromeModel
 
     @State private var showSettings = false
-    @State private var cache = LibrarySnapshotCache()
-
-    /// 由歌单与下载派生，带缓存：内容没变时不会重复构建
-    private var snapshot: LibrarySnapshot {
-        cache.snapshot(playlists: playlists.playlists, downloads: downloads.records)
-    }
 
     @ViewBuilder
     private func rowLabel(_ icon: String, _ color: Color, _ title: String) -> some View {
@@ -227,7 +236,12 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        // 由歌单与下载派生，带缓存：每次 body 只求值一次，避免多处访问反复哈希全部歌曲
+        let snapshot = LibrarySnapshotCache.shared.snapshot(
+            playlists: playlists.playlists,
+            downloads: downloads.records
+        )
+        return NavigationStack {
             ScrollViewReader { proxy in
             List {
                 Section {
@@ -298,6 +312,9 @@ struct LibraryView: View {
             }
             }
         }
+        // 媒体库下所有子页面（歌曲 / 歌手 / 专辑 / 下载 / 歌单）统一消费下载错误提示；
+        // TipCenter 会去重，不会与其他页面的监听重复弹同一条提示。
+        .downloadErrorTip(downloads)
     }
 }
 
@@ -488,11 +505,14 @@ struct LibrarySongsView: View {
                             .listRowBackground(Color.clear)
                     } else {
                         Section {
-                            AMPlayShuffleBar(
-                                isEnabled: !items.isEmpty,
-                                onPlay: { play(from: items) },
-                                onShuffle: { shuffle(from: items) }
-                            )
+                            HStack(spacing: 12) {
+                                AMPlayShuffleBar(
+                                    isEnabled: !items.isEmpty,
+                                    onPlay: { play(from: items) },
+                                    onShuffle: { shuffle(from: items) }
+                                )
+                                BatchDownloadButton(tracks: queue, listName: "该列表")
+                            }
                             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
@@ -534,6 +554,7 @@ struct LibrarySongsView: View {
             }
             }
         }
+        .downloadErrorTip(downloads)
         .task {
             #if DEBUG
             if ProcessInfo.processInfo.environment["LX_AUTO_LIBRARY_PLAY"] == "1",
@@ -635,7 +656,7 @@ struct LibrarySongRow: View {
         } label: {
             Label(item.isDownloaded ? "已下载" : "下载", systemImage: item.isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
         }
-        .disabled(item.isDownloaded)
+        .disabled(item.isDownloaded || downloads.isDownloading(item.track))
 
         Button {
             trackForPlaylist = item.track
@@ -678,8 +699,7 @@ struct FavoritesView: View {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return favorites.tracks }
         return favorites.tracks.filter { saved in
-            let track = saved.musicTrack
-            return LibrarySearch.matches(keyword, fields: [track.name, track.singer, track.albumName])
+            LibrarySearch.matches(keyword, fields: [saved.name, saved.singer, saved.albumName])
         }
     }
 
@@ -765,7 +785,7 @@ struct ArtistAvatarView: View {
     var size: CGFloat = AM.rowCoverSize
 
     @State private var artworkURL: URL?
-    @State private var didLoad = false
+    @State private var loadedName: String?
 
     var body: some View {
         Group {
@@ -784,9 +804,14 @@ struct ArtistAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .task(id: name) {
-            guard !didLoad else { return }
-            artworkURL = await ArtistArtworkService.shared.artwork(for: name)
-            didLoad = true
+            // 列表复用 / 歌手切换时 name 会变化：重新加载头像，避免沿用上一位歌手的旧图
+            if loadedName != name {
+                loadedName = name
+                artworkURL = nil
+            }
+            let url = await ArtistArtworkService.shared.artwork(for: name)
+            guard !Task.isCancelled, loadedName == name else { return }
+            artworkURL = url
         }
     }
 

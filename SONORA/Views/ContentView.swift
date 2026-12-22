@@ -162,15 +162,6 @@ struct ContentView: View {
         .sheet(item: $shareCenter.item) { item in
             ActivityShareSheet(url: item.url)
         }
-        .overlay(alignment: .top) {
-            if let message = coordinator.transientMessage {
-                PlaybackToastBanner(message: message)
-                    .padding(.top, 10)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(.easeInOut(duration: 0.22), value: coordinator.transientMessage)
         .onChange(of: player.current?.id) { _, _ in
             #if DEBUG
             if ProcessInfo.processInfo.environment["LX_AUTO_OPEN_PLAYER"] == "1",
@@ -250,9 +241,9 @@ struct ContentView: View {
         .task(id: player.current?.id ?? player.lastPlayed?.id) {
             // 提前把封面放进内存缓存，迷你播放器 → 播放页的转场才不会闪白
             guard let track = player.current ?? player.lastPlayed else { return }
-            if let url = track.imageURL {
+            if let url = track.displayImageURL {
                 _ = await CoverImageStore.shared.load(url)
-            } else if track.platform == .kw, let url = await CoverService.shared.coverURL(for: track) {
+            } else if let url = await CoverService.shared.coverURL(for: track) {
                 _ = await CoverImageStore.shared.load(url)
             }
         }
@@ -441,7 +432,8 @@ struct SettingsView: View {
     private var sourceStatusText: String {
         if !sourceConfigured { return "未配置" }
         if sources.isLoading { return "加载中" }
-        return sources.info == nil ? "未配置" : "已配置"
+        if sources.info != nil { return "已配置" }
+        return sources.errorMessage == nil ? "未加载" : "加载失败"
     }
 
     private var sourceStatusColor: Color {
@@ -461,7 +453,28 @@ struct SettingsView: View {
     }
 
     private func refreshCacheSize() {
-        cacheSize = Int64(URLCache.shared.currentDiskUsage)
+        Task {
+            // 应用自己管理的磁盘缓存只有封面缓存；网络请求都走 ephemeral 会话，不再写入 URLCache
+            cacheSize = await CoverDiskCache.shared.size()
+        }
+    }
+
+    /// 清空全部可再生成的缓存：网络/歌曲地址/歌词/封面（内存 + 磁盘）/头像/列表快照。
+    /// 下载、歌单、收藏、音源、登录态等用户数据不受影响。
+    private func clearAllCaches() {
+        MusicURLCache.shared.clear()
+        URLCache.shared.removeAllCachedResponses()
+        CoverService.shared.clearCache()
+        CoverImageStore.shared.clearMemory()
+        LyricCache.shared.clear()
+        ArtistArtworkService.shared.clearMemory()
+        LibrarySnapshotCache.shared.clear()
+        SavedTrack.clearPayloadCache()
+        Task {
+            await CoverDiskCache.shared.removeAll()
+            refreshCacheSize()
+            TipCenter.shared.show("已清除缓存")
+        }
     }
 
 
@@ -560,11 +573,7 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("缓存大小", value: cacheSizeText)
                     Button(role: .destructive) {
-                        MusicURLCache.shared.clear()
-                        URLCache.shared.removeAllCachedResponses()
-                        CoverService.shared.clearCache()
-                        refreshCacheSize()
-                        TipCenter.shared.show("已清除缓存")
+                        clearAllCaches()
                     } label: {
                         Label("清除缓存", systemImage: "trash")
                     }
@@ -677,33 +686,10 @@ struct DownloadManagerView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     if let track = downloads.currentTrack {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 12) {
-                                TrackCover(track: track, size: 44, cornerRadius: 8)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(track.name)
-                                        .font(.system(size: 16, weight: .medium))
-                                        .lineLimit(1)
-                                    Text("\(track.singer) · \(Int((downloads.currentProgress * 100).rounded()))%")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                                Button {
-                                    downloads.cancel(track)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("取消下载")
-                            }
-                            ProgressView(value: downloads.currentProgress)
-                                .tint(AM.accent)
+                        // 只让这一行观察高频进度，下载管理页其余部分不跟着 0.2s 重绘
+                        DownloadingTrackRow(track: track, progress: downloads.progressModel) {
+                            downloads.cancel(track)
                         }
-                        .padding(.vertical, 2)
                     }
 
                     ForEach(downloads.pending) { track in
@@ -759,7 +745,7 @@ struct DownloadManagerView: View {
                                     .font(.system(size: 14))
                                     .lineLimit(1)
                                 Text(entry.success
-                                     ? "\(entry.singer) · \(Self.timeText(entry.date))"
+                                     ? "\((entry.message ?? entry.singer)) · \(Self.timeText(entry.date))"
                                      : "\(entry.message ?? "下载失败") · \(Self.timeText(entry.date))")
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
@@ -817,6 +803,41 @@ struct DownloadManagerView: View {
     private static func timeText(_ date: Date) -> String {
         let formatter = Calendar.current.isDateInToday(date) ? timeFormatter : dateTimeFormatter
         return formatter.string(from: date)
+    }
+}
+
+/// 正在下载的歌曲行：单独观察 DownloadProgressModel，进度刷新只重绘本行
+private struct DownloadingTrackRow: View {
+    let track: MusicTrack
+    @ObservedObject var progress: DownloadProgressModel
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                TrackCover(track: track, size: 44, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.name)
+                        .font(.system(size: 16, weight: .medium))
+                        .lineLimit(1)
+                    Text("\(track.singer) · \(Int((progress.fraction * 100).rounded()))%")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消下载")
+            }
+            ProgressView(value: progress.fraction)
+                .tint(AM.accent)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -1185,18 +1206,20 @@ struct PlaylistsView: View {
         return store.playlists.filter { playlist in
             if LibrarySearch.matches(query, fields: [playlist.name]) { return true }
             return playlist.tracks.contains {
-                LibrarySearch.matches(query, fields: [$0.musicTrack.name, $0.musicTrack.singer])
+                LibrarySearch.matches(query, fields: [$0.name, $0.singer, $0.albumName])
             }
         }
     }
 
     /// 过滤后的歌单列表下标与 store.playlists 原始下标不一致，按 id 删除。
     private func deleteFilteredPlaylists(_ offsets: IndexSet) {
-        let ids = Set(offsets.compactMap { filteredPlaylists.indices.contains($0) ? filteredPlaylists[$0].id : nil })
-        for id in ids { store.delete(id) }
+        let items = filteredPlaylists
+        let ids = Set(offsets.compactMap { items.indices.contains($0) ? items[$0].id : nil })
+        store.delete(ids: ids)
     }
 
     var body: some View {
+        let filtered = filteredPlaylists
         Group {
             if store.playlists.isEmpty {
                 ContentUnavailableView("还没有歌单", systemImage: "music.note.list")
@@ -1207,13 +1230,13 @@ struct PlaylistsView: View {
                             .librarySearchRow()
                     }
 
-                    if filteredPlaylists.isEmpty {
+                    if filtered.isEmpty {
                         ContentUnavailableView.search(text: query)
                             .listRowInsets(EdgeInsets(top: 40, leading: 16, bottom: 40, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                     } else {
-                        ForEach(filteredPlaylists) { playlist in
+                        ForEach(filtered) { playlist in
                             NavigationLink {
                                 PlaylistDetailView(playlistID: playlist.id)
                             } label: {
@@ -1471,32 +1494,25 @@ struct PlaylistDetailView: View {
 
     private var playlist: UserPlaylist? { store.playlist(id: playlistID) }
 
-    private var tracks: [MusicTrack] {
-        (playlist?.tracks ?? []).map { track(for: $0) }
-    }
-
-    /// 搜索 + 排序后的可见条目
+    /// 搜索 + 排序后的可见条目（直接基于 SavedTrack 字段，避免比较器中反复构造 MusicTrack）
     private var visibleSaved: [SavedTrack] {
         guard let playlist else { return [] }
-        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var items = playlist.tracks
         if !keyword.isEmpty {
             items = items.filter { saved in
-                let t = track(for: saved)
-                return t.name.lowercased().contains(keyword)
-                    || t.singer.lowercased().contains(keyword)
-                    || t.albumName.lowercased().contains(keyword)
+                LibrarySearch.matches(keyword, fields: [saved.name, saved.singer, saved.albumName])
             }
         }
         switch sortOption {
         case .added:
             return items
         case .name:
-            return items.sorted { track(for: $0).name.localizedCompare(track(for: $1).name) == .orderedAscending }
+            return items.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
         case .artist:
-            return items.sorted { track(for: $0).singer.localizedCompare(track(for: $1).singer) == .orderedAscending }
+            return items.sorted { $0.singer.localizedCompare($1.singer) == .orderedAscending }
         case .duration:
-            return items.sorted { track(for: $0).duration < track(for: $1).duration }
+            return items.sorted { $0.duration < $1.duration }
         }
     }
 
@@ -1515,7 +1531,7 @@ struct PlaylistDetailView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
 
-                        header(playlist)
+                        header(playlist, tracks: playlist.tracks.map { track(for: $0) })
                     }
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
@@ -1610,9 +1626,9 @@ struct PlaylistDetailView: View {
     // MARK: - 头部
 
     @ViewBuilder
-    private func header(_ playlist: UserPlaylist) -> some View {
+    private func header(_ playlist: UserPlaylist, tracks: [MusicTrack]) -> some View {
         VStack(spacing: 14) {
-            PlaylistCollage(tracks: Array(tracks.prefix(4)))
+            AMCollageCover(tracks: Array(tracks.prefix(4)))
                 .frame(width: 220, height: 220)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
@@ -1629,7 +1645,7 @@ struct PlaylistDetailView: View {
 
             HStack(spacing: 16) {
                 // 随机播放
-                glassCircleButton(systemImage: "shuffle", size: 52) {
+                AMCircleIconButton(systemImage: "shuffle", size: 52) {
                     shuffleAll()
                 }
                 .accessibilityLabel("随机播放")
@@ -1660,57 +1676,6 @@ struct PlaylistDetailView: View {
         .padding(.top, 4)
     }
 
-    private func glassCircleButton(
-        systemImage: String,
-        size: CGFloat,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: size, height: size)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
-    }
-
-    /// 2×2 封面拼贴：不足 4 首时用已有封面补齐
-    private struct PlaylistCollage: View {
-        let tracks: [MusicTrack]
-
-        private var padded: [MusicTrack] {
-            var list = tracks
-            while list.count < 4, let last = list.last ?? tracks.first {
-                list.append(last)
-            }
-            return Array(list.prefix(4))
-        }
-
-        var body: some View {
-            GeometryReader { proxy in
-                let side = (proxy.size.width - 2) / 2
-                let items = padded
-                VStack(spacing: 2) {
-                    HStack(spacing: 2) {
-                        cell(items[0], side: side)
-                        cell(items[1], side: side)
-                    }
-                    HStack(spacing: 2) {
-                        cell(items[2], side: side)
-                        cell(items[3], side: side)
-                    }
-                }
-            }
-        }
-
-        private func cell(_ track: MusicTrack, side: CGFloat) -> some View {
-            TrackCover(track: track, size: side, cornerRadius: 0)
-                .frame(width: side, height: side)
-                .clipped()
-        }
-    }
 
     // MARK: - 行
 
@@ -2125,7 +2090,7 @@ struct ChartSongsView: View {
 
     private var header: some View {
         VStack(spacing: 14) {
-            ChartCollage(tracks: Array(tracks.prefix(4)))
+            AMCollageCover(tracks: Array(tracks.prefix(4)), emptyIcon: "chart.bar.fill")
                 .frame(width: 220, height: 220)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
@@ -2141,7 +2106,7 @@ struct ChartSongsView: View {
             }
 
             HStack(spacing: 16) {
-                glassCircleButton(systemImage: "shuffle", size: 52) {
+                AMCircleIconButton(systemImage: "shuffle", size: 52) {
                     shuffleAll()
                 }
                 .accessibilityLabel("随机播放")
@@ -2172,66 +2137,6 @@ struct ChartSongsView: View {
         .padding(.top, 4)
     }
 
-    private func glassCircleButton(
-        systemImage: String,
-        size: CGFloat,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: size, height: size)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
-    }
-
-    private struct ChartCollage: View {
-        let tracks: [MusicTrack]
-
-        private var padded: [MusicTrack] {
-            var list = tracks
-            while list.count < 4, let last = list.last ?? tracks.first {
-                list.append(last)
-            }
-            return Array(list.prefix(4))
-        }
-
-        var body: some View {
-            GeometryReader { proxy in
-                let side = (proxy.size.width - 2) / 2
-                let items = padded
-                if items.count == 4 {
-                    VStack(spacing: 2) {
-                        HStack(spacing: 2) {
-                            cell(items[0], side: side)
-                            cell(items[1], side: side)
-                        }
-                        HStack(spacing: 2) {
-                            cell(items[2], side: side)
-                            cell(items[3], side: side)
-                        }
-                    }
-                } else {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color(uiColor: .tertiarySystemFill))
-                        .overlay {
-                            Image(systemName: "chart.bar.fill")
-                                .font(.system(size: 48, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                }
-            }
-        }
-
-        private func cell(_ track: MusicTrack, side: CGFloat) -> some View {
-            TrackCover(track: track, size: side, cornerRadius: 0)
-                .frame(width: side, height: side)
-                .clipped()
-        }
-    }
 
     // MARK: - 行（仅保留「…」操作按钮）
 
@@ -2338,22 +2243,5 @@ struct ChartSongsView: View {
     private func download(_ track: MusicTrack) async {
         await sources.reloadIfNeeded()
         await downloads.enqueue(track: track, source: sources)
-    }
-}
-
-struct PlaybackToastBanner: View {
-    let message: String
-
-    var body: some View {
-        Text(message)
-            .font(.footnote.weight(.medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(Color.primary.opacity(0.10), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
     }
 }

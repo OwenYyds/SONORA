@@ -94,7 +94,10 @@ final class LyricsController: ObservableObject {
             status = .loaded
             DebugLog.write("[LYRIC] loaded \(track.name) lines=\(parsed.lines.count) source=\(parsed.source)")
         } catch is CancellationError {
-            // 切歌/页面消失导致的取消不应显示成“暂无歌词”
+            // 切歌/页面消失导致的取消不应显示成“暂无歌词”；重置 loading 状态，避免同一首歌后续被跳过
+            if loadToken == token, case .loading = status {
+                status = .idle
+            }
             return
         } catch {
             guard loadToken == token else { return }

@@ -42,7 +42,19 @@ final class SourceManager: ObservableObject {
     }
 
     func reloadIfNeeded() async {
-        guard stored != nil, info == nil, !isLoading else { return }
+        guard stored != nil, info == nil else { return }
+        // 已有加载在进行中：等它结束后再判断，避免并发调用方（如下载入队）在加载期间
+        // 看到 info == nil 就误判为「未加载音源」而直接失败。
+        var waited = false
+        while isLoading {
+            waited = true
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                loadWaiters.append(continuation)
+            }
+        }
+        guard stored != nil, info == nil else { return }
+        // 刚等完一次失败的加载就不再立刻重试，避免多个等待者连续触发重复加载
+        if waited, errorMessage != nil { return }
         await reload()
     }
 
@@ -62,14 +74,15 @@ final class SourceManager: ObservableObject {
         }
     }
 
-    /// 通过链接导入。只把脚本保存到 App 容器，不写入工程。
-    func importScript(fromRemote text: String) async {
+    /// 通过链接导入。只把脚本保存到 App 容器，不写入工程。返回是否导入成功。
+    @discardableResult
+    func importScript(fromRemote text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             errorMessage = "请填写 http(s) 开头的音源链接"
-            return
+            return false
         }
         do {
             var request = URLRequest(url: url)
@@ -84,27 +97,20 @@ final class SourceManager: ObservableObject {
                 suggestedName: url.lastPathComponent.isEmpty ? "remote.js" : url.lastPathComponent,
                 remoteURL: trimmed
             )
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
-    /// 边下载边计数，超过上限立即中止，避免大文件/恶意响应占满内存
+    /// 复用 LimitedHTTP 的流式上限读取，并把超限错误转换成音源文件语境
     private func fetchLimitedData(_ request: URLRequest, maxBytes: Int) async throws -> (Data, URLResponse) {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        if let http = response as? HTTPURLResponse,
-           http.expectedContentLength > Int64(maxBytes) {
+        do {
+            return try await LimitedHTTP.data(request, maxBytes: maxBytes, session: LimitedHTTP.ephemeral)
+        } catch AppError.message(let text) where text == "响应内容过大" {
             throw AppError.message("音源文件过大（超过 2MB）")
         }
-        var data = Data()
-        data.reserveCapacity(min(maxBytes, 256 * 1024))
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count > maxBytes {
-                throw AppError.message("音源文件过大（超过 2MB）")
-            }
-        }
-        return (data, response)
     }
 
     private func install(data: Data, suggestedName: String, remoteURL: String? = nil) async throws {
@@ -316,7 +322,7 @@ final class SourceManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: storageKey)
     }
 
-    func musicURL(for track: MusicTrack, quality: AudioQuality) async throws -> String {
+    func musicURL(for track: MusicTrack, quality: AudioQuality, bypassCache: Bool = false) async throws -> String {
         guard let runtime, let info, let stored else {
             throw AppError.message("请先在「音源」页导入 LX 音源")
         }
@@ -326,16 +332,9 @@ final class SourceManager: ObservableObject {
         guard info.sources[track.platform.rawValue] != nil else {
             throw AppError.message("当前音源不支持 \(track.platform.title)")
         }
-        // 缓存键带上歌名与歌手：万一不同版本拿到同一个 songmid，也不会互相串用
-        let cacheKey = [
-            stored.id.uuidString,
-            track.platform.rawValue,
-            track.songmid,
-            track.name,
-            track.singer,
-            quality.rawValue,
-        ].joined(separator: "|")
-        if let cached = MusicURLCache.shared.value(for: cacheKey) {
+        let cacheKey = musicURLCacheKey(for: track, quality: quality, sourceID: stored.id)
+        if !bypassCache, let cached = MusicURLCache.shared.value(for: cacheKey) {
+            DebugLog.write("[URL] cache hit \(track.platform.rawValue) \(track.name) [\(quality.rawValue)]")
             return cached
         }
         let url = try await runtime.musicURL(
@@ -345,6 +344,25 @@ final class SourceManager: ObservableObject {
         )
         MusicURLCache.shared.set(url, for: cacheKey)
         return url
+    }
+
+    /// 播放/下载失败后清掉对应地址缓存，下一次请求会重新向音源获取，避免一直复用失效地址
+    func invalidateMusicURL(for track: MusicTrack, quality: AudioQuality) {
+        guard let stored else { return }
+        MusicURLCache.shared.remove(musicURLCacheKey(for: track, quality: quality, sourceID: stored.id))
+        DebugLog.write("[URL] invalidate \(track.platform.rawValue) \(track.name) [\(quality.rawValue)]")
+    }
+
+    // 缓存键带上歌名与歌手：万一不同版本拿到同一个 songmid，也不会互相串用
+    private func musicURLCacheKey(for track: MusicTrack, quality: AudioQuality, sourceID: UUID) -> String {
+        [
+            sourceID.uuidString,
+            track.platform.rawValue,
+            track.songmid,
+            track.name,
+            track.singer,
+            quality.rawValue,
+        ].joined(separator: "|")
     }
 
     func supportsLyric(for platform: MusicPlatform) -> Bool {

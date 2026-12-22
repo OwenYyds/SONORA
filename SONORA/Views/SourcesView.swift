@@ -81,8 +81,9 @@ struct SourcesView: View {
                         .font(.callout.monospaced())
                     Button {
                         Task {
-                            await sources.importScript(fromRemote: sourceURL)
-                            sourceURL = ""
+                            if await sources.importScript(fromRemote: sourceURL) {
+                                sourceURL = ""
+                            }
                         }
                     } label: {
                         Label("从链接导入/更换音源", systemImage: "link")

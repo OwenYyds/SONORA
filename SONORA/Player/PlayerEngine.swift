@@ -45,7 +45,12 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var artworkImage: UIImage?
     private var audioAnalyzer: AudioEnergyAnalyzer?
     private var interruptionObserver: NSObjectProtocol?
+    private var resumptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
+    /// 中断开始时是否正在播放：用户手动暂停时系统中断结束不应自动恢复
+    private var wasPlayingBeforeInterruption = false
+    /// category 只需配置一次：对已激活的会话重复 setCategory 可能触发会话停用/中断
+    private var didConfigureAudioSession = false
 
     /// 供背景律动视图直接读取，不经过 @Published，避免高频刷新 SwiftUI。
     var audioEnergy: AudioEnergyAnalyzer.Energy {
@@ -70,6 +75,9 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+        if let resumptionObserver {
+            NotificationCenter.default.removeObserver(resumptionObserver)
         }
         if let routeChangeObserver {
             NotificationCenter.default.removeObserver(routeChangeObserver)
@@ -123,6 +131,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         isLoading = true
         isPlaying = true
         errorMessage = nil
+        // 新歌开始播放后，之前中断留下的恢复建议不再适用
+        wasPlayingBeforeInterruption = false
 
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
@@ -351,21 +361,45 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     private func configureAudioSession(activate: Bool = true) {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
+        // 仅在尚未配置或 category 被改动时才设置：对已激活的会话重复 setCategory 可能
+        // 引发会话停用/中断，在锁屏切歌等后台场景下会表现为新歌没有声音。
+        if !didConfigureAudioSession || session.category != .playback {
+            do {
+                try session.setCategory(.playback, mode: .default, options: [])
+                didConfigureAudioSession = true
+            } catch {
+                DebugLog.write("[AUDIO] setCategory failed: \(error.localizedDescription)")
+            }
+        }
         if activate {
-            try? session.setActive(true)
+            do {
+                try session.setActive(true)
+            } catch {
+                DebugLog.write("[AUDIO] setActive failed: \(error.localizedDescription)")
+            }
         }
     }
 
     /// 监听音频会话中断（来电/Siri）与耳机拔出，保证播放状态与实际音频一致
     private func observeAudioSession() {
         let session = AVAudioSession.sharedInstance()
+        // iOS 27+：用 didBecomeInactive + resumptionRecommendation 取代已弃用的 interruptionNotification
         interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
+            forName: AVAudioSession.didBecomeInactiveNotification,
             object: session,
             queue: .main
         ) { [weak self] note in
-            Task { @MainActor in self?.handleInterruption(note) }
+            Task { @MainActor in self?.handleSessionInactive(note) }
+        }
+        resumptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.resumptionRecommendationNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] note in
+            let context = note.userInfo?[AVAudioSession.resumptionContextKey]
+                as? AVAudioSession.ResumptionContext
+            let shouldResume = context?.recommendation == .shouldResume
+            Task { @MainActor in self?.handleResumptionRecommendation(shouldResume: shouldResume) }
         }
         routeChangeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
@@ -376,17 +410,33 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
     }
 
-    private func handleInterruption(_ note: Notification) {
-        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-        if type == .began {
-            if isPlaying { pause() }
-        } else if type == .ended {
-            let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-            if options.contains(.shouldResume) {
-                resume()
-            }
+    /// 音频会话被其它 App 打断（来电 / Siri / 其它播放器）：记录中断前是否在播放并暂停。
+    ///
+    /// 注意：App 在后台被系统挂起时，系统会停用音频会话，并在 App 重新运行时"延迟"送达这条通知。
+    /// 锁屏切上一曲（或后台换源）会唤醒 App 并立刻开始播放新歌，如果此时把这条延迟的停用通知
+    /// 当成新的中断去 `pause()`，刚切的新歌就会被误暂停，表现为"锁屏切歌后没有声音"。
+    /// 因此只有真正被其它 App 打断（`interruptionContext != nil`）才暂停；App 主动停用或系统挂起
+    /// 导致的停用一律忽略。
+    private func handleSessionInactive(_ note: Notification) {
+        let context = note.userInfo?[AVAudioSession.deactivationContextKey]
+            as? AVAudioSession.DeactivationContext
+        guard let context, context.interruptionContext != nil else {
+            let source = context.map { String($0.source.rawValue) } ?? "nil"
+            DebugLog.write("[AUDIO] ignore deactivation source=\(source) isPlaying=\(isPlaying)")
+            return
+        }
+        let reason = context.interruptionContext.map { String($0.reason.rawValue) } ?? "nil"
+        DebugLog.write("[AUDIO] interrupted reason=\(reason) isPlaying=\(isPlaying)")
+        wasPlayingBeforeInterruption = isPlaying
+        if isPlaying { pause() }
+    }
+
+    /// 系统给出恢复建议：仅当中断前确实在播放且系统建议恢复时才继续播放
+    private func handleResumptionRecommendation(shouldResume: Bool) {
+        let wasPlaying = wasPlayingBeforeInterruption
+        wasPlayingBeforeInterruption = false
+        if shouldResume, wasPlaying {
+            resume()
         }
     }
 
@@ -503,7 +553,6 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var queue: [MusicTrack] = []
     @Published private(set) var currentIndex = 0
     @Published var errorMessage: String?
-    @Published private(set) var transientMessage: String?
     @Published var isShuffle: Bool {
         didSet { UserDefaults.standard.set(isShuffle, forKey: "lx.isShuffle") }
     }
@@ -515,7 +564,6 @@ final class PlaybackCoordinator: ObservableObject {
     private let sources: SourceManager
     private let downloads: DownloadManager
     private var isAutoAdvancing = false
-    private var transientTask: Task<Void, Never>?
     /// 每次用户/自动切歌递增；异步取地址和跨音源兜底只在 token 仍有效时才能落地。
     private var playbackGeneration = 0
 
@@ -761,8 +809,9 @@ final class PlaybackCoordinator: ObservableObject {
 
         guard sources.info != nil else {
             errorMessage = "请先在「音源」页导入并加载 LX 音源"
-            // 队列已切到新歌，旧音频不能继续播放造成界面与声音不一致
-            player.pause()
+            // 队列已切到新歌：停止旧音频并把占位曲目同步为新歌，避免界面 / 声音 / 队列状态错位
+            player.stopForInvalidSource()
+            player.setPlaceholderTrack(track)
             return
         }
 
@@ -777,8 +826,9 @@ final class PlaybackCoordinator: ObservableObject {
             }
             guard isCurrentPlayback(generation) else { return }
             DebugLog.write("[FALLBACK] gave up \(error.localizedDescription)")
-            // 所有来源都失败：暂停旧播放器，避免旧歌声音与新队列状态错位
-            player.pause()
+            // 所有来源都失败：停止旧音频并把占位曲目同步为新歌，避免界面 / 声音 / 队列状态错位
+            player.stopForInvalidSource()
+            player.setPlaceholderTrack(track)
         }
     }
 
@@ -789,6 +839,7 @@ final class PlaybackCoordinator: ObservableObject {
         let urlString = try await sources.musicURL(for: track, quality: quality)
         guard isCurrentPlayback(generation) else { throw CancellationError() }
         guard let url = URL(string: urlString) else {
+            sources.invalidateMusicURL(for: track, quality: quality)
             throw AppError.message("音源返回的地址无效")
         }
         DebugLog.write("[URL] \(track.name)/\(track.songmid)/\(track.singer) [\(quality.rawValue)] -> \(urlString)")
@@ -800,7 +851,7 @@ final class PlaybackCoordinator: ObservableObject {
         guard isCurrentPlayback(generation) else { return false }
         guard let info = sources.info else { return false }
         // 播放源优先级：网易云 / QQ 音乐优先，其余排后
-        let priority: [MusicPlatform] = [.wy, .tx, .kg, .kw, .mg]
+        let priority = FallbackTrackMatcher.platformPriority
         let platforms = priority.filter {
             $0 != original.platform
                 && !invalidTriedPlatforms.contains($0)
@@ -839,14 +890,16 @@ final class PlaybackCoordinator: ObservableObject {
                 guard isCurrentPlayback(generation) else { return false }
                 guard let candidates else { continue }
 
-                for candidate in rankFallbackCandidates(candidates, original: original).prefix(5) {
+                for candidate in FallbackTrackMatcher.rank(candidates, original: original).prefix(5) {
                     let allowed = sources.supportedQualities(for: candidate.platform)
                     let quality = candidate.effectiveQuality(preferred: preferredQuality, allowed: allowed)
-                    let urlString = try? await sources.musicURL(for: candidate, quality: quality)
+                    // 换源地址不走缓存：缓存里可能正是之前播放失败 / 过期的签名地址
+                    let urlString = try? await sources.musicURL(for: candidate, quality: quality, bypassCache: true)
                     guard isCurrentPlayback(generation) else { return false }
                     guard let urlString, let url = URL(string: urlString) else { continue }
 
-                    guard queue.indices.contains(currentIndex) else { return false }
+                    let targetIndex = currentIndex
+                    guard queue.indices.contains(targetIndex) else { return false }
                     // 换源候选可能缺少封面信息（例如 QQ 音乐部分搜索结果专辑 mid 为空），
                     // 用原曲封面 / 同曲候选封面 / 候选平台可解析的封面补齐，避免换源后封面丢失
                     var resolvedCandidate = candidate
@@ -857,10 +910,16 @@ final class PlaybackCoordinator: ObservableObject {
                             candidates: candidates
                         )
                     }
+                    // 补齐封面期间用户可能切歌 / 切队列 / 改动队列：必须重新校验请求代次与目标槽位，
+                    // 否则会把旧候选写进新队列，造成 UI 与正在播放的歌曲不一致
+                    guard isCurrentPlayback(generation),
+                          currentIndex == targetIndex,
+                          queue.indices.contains(targetIndex),
+                          queue[targetIndex].id == original.id else { return false }
                     if resolvedCandidate.localCoverURL == nil {
                         resolvedCandidate.localCoverURL = original.localCoverURL
                     }
-                    queue[currentIndex] = resolvedCandidate
+                    queue[targetIndex] = resolvedCandidate
                     saveQueue()
                     player.play(track: resolvedCandidate, url: url, quality: quality)
                     DebugLog.write("[FALLBACK] \(original.platform.rawValue) \(original.name)/\(original.singer) -> \(candidate.platform.rawValue) \(candidate.name)/\(candidate.singer) cover=\(resolvedCandidate.imageURL != nil)")
@@ -887,6 +946,10 @@ final class PlaybackCoordinator: ObservableObject {
     private func handlePlaybackFailed(_ track: MusicTrack) async {
         // 只处理当前队列曲目：切歌瞬间旧 player.current 的失败不能触发旧歌兜底
         guard currentTrack?.id == track.id else { return }
+        // 地址过期 / 失效：清掉缓存，避免再次播放或下载时又拿到同一个坏地址
+        if let quality = player.currentQuality {
+            sources.invalidateMusicURL(for: track, quality: quality)
+        }
         let generation = beginPlaybackRequest()
         invalidTriedPlatforms.insert(track.platform)
         guard invalidTriedPlatforms.count < 5 else {
@@ -909,6 +972,10 @@ final class PlaybackCoordinator: ObservableObject {
     private func handleInvalidDuration(_ track: MusicTrack) async {
         // 只处理当前队列曲目，避免旧 item 回调误触发兜底
         guard currentTrack?.id == track.id else { return }
+        // 返回了广告 / 过短音频：同样视为地址不可用，清掉缓存
+        if let quality = player.currentQuality {
+            sources.invalidateMusicURL(for: track, quality: quality)
+        }
         let generation = beginPlaybackRequest()
         invalidTriedPlatforms.insert(track.platform)
         guard invalidTriedPlatforms.count < 5 else {
@@ -940,88 +1007,24 @@ final class PlaybackCoordinator: ObservableObject {
         original: MusicTrack,
         candidates: [MusicTrack]
     ) async -> URL? {
-        if let url = original.imageURL { return url }
+        if let url = original.displayImageURL { return url }
         if let url = await CoverService.shared.coverURL(for: original) { return url }
 
-        let targetName = normalizedSearchText(candidate.name)
-        let targetSinger = normalizedSearchText(candidate.singer)
+        let targetName = FallbackTrackMatcher.normalized(candidate.name)
+        let targetSinger = FallbackTrackMatcher.normalized(candidate.singer)
         if let donor = candidates.first(where: { other in
-            guard let url = other.imageURL, !url.absoluteString.isEmpty else { return false }
-            let name = normalizedSearchText(other.name)
+            guard let url = other.displayImageURL, !url.absoluteString.isEmpty else { return false }
+            let name = FallbackTrackMatcher.normalized(other.name)
             guard !name.isEmpty, !targetName.isEmpty else { return false }
             let nameMatches = name == targetName || name.contains(targetName) || targetName.contains(name)
             guard nameMatches else { return false }
-            let singer = normalizedSearchText(other.singer)
+            let singer = FallbackTrackMatcher.normalized(other.singer)
             if targetSinger.isEmpty || singer.isEmpty { return true }
             return singer == targetSinger || singer.contains(targetSinger) || targetSinger.contains(singer)
         }) {
-            return donor.imageURL
+            return donor.displayImageURL
         }
         return await CoverService.shared.coverURL(for: candidate)
     }
 
-    /// 跨音源兜底时只接受「同一版本」：歌名必须一致或互相包含，且歌手要能对上，
-    /// 否则宁可播不出来，也不要把 Cover / Live 当成原版播放
-    private func rankFallbackCandidates(_ tracks: [MusicTrack], original: MusicTrack) -> [MusicTrack] {
-        let targetName = normalizedSearchText(original.name)
-        let targetSinger = normalizedSearchText(original.singer)
-        guard !targetName.isEmpty else { return [] }
-
-        return tracks.compactMap { candidate -> (MusicTrack, Int)? in
-            let name = normalizedSearchText(candidate.name)
-            guard !name.isEmpty else { return nil }
-
-            let singer = normalizedSearchText(candidate.singer)
-            var singerScore = 0
-            var singerMatched = false
-            if !targetSinger.isEmpty, !singer.isEmpty {
-                if singer == targetSinger {
-                    singerScore = 30
-                    singerMatched = true
-                } else if singer.contains(targetSinger) || targetSinger.contains(singer) {
-                    singerScore = 15
-                    singerMatched = true
-                }
-            }
-
-            // 原唱已知时，歌手对不上的一律不认，避免把别人的翻唱当成同一首
-            if !targetSinger.isEmpty {
-                guard singerMatched else { return nil }
-            }
-
-            var score = 0
-            if name == targetName {
-                score += 100
-            } else if name.contains(targetName) || targetName.contains(name) {
-                score += 40
-            } else {
-                return nil
-            }
-
-            score += singerScore
-
-            let delta = abs(candidate.duration - original.duration)
-            if delta > 0, delta <= 5 { score += 10 }
-            else if delta > 60 { score -= 10 }
-
-            return (candidate, score)
-        }
-        .sorted { $0.1 > $1.1 }
-        .map(\.0)
-    }
-
-    private func normalizedSearchText(_ text: String) -> String {
-        let allowed = CharacterSet.alphanumerics
-        return String(text.lowercased().unicodeScalars.filter { allowed.contains($0) })
-    }
-
-    private func showTransient(_ message: String, duration: TimeInterval = 2.5) {
-        transientTask?.cancel()
-        transientMessage = message
-        transientTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.transientMessage = nil
-        }
-    }
 }
