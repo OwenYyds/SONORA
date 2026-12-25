@@ -43,6 +43,8 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var artworkImage: UIImage?
+    /// 与 artworkImage 配套的锁屏封面对象：周期进度回调每 0.5s 刷新 nowPlayingInfo 时直接复用
+    private var artworkItem: MPMediaItemArtwork?
     private var audioAnalyzer: AudioEnergyAnalyzer?
     private var interruptionObserver: NSObjectProtocol?
     private var resumptionObserver: NSObjectProtocol?
@@ -84,6 +86,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         artworkImage = nil
+        artworkItem = nil
     }
 
     // MARK: - 上次播放记忆
@@ -123,6 +126,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         saveLastPlayed(track)
         currentQuality = quality
         artworkImage = nil
+        artworkItem = nil
         duration = track.duration
         progressModel.fraction = 0
         hasFinished = false
@@ -235,6 +239,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             }
             guard self.current?.id == track.id else { return }
             self.artworkImage = image
+            self.artworkItem = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             DebugLog.write("[ART] loaded \(Int(image.size.width))x\(Int(image.size.height))")
             self.updateNowPlaying()
             let hasNowPlayingArtwork = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork] != nil
@@ -252,6 +257,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         duration = 0
         progressModel.fraction = 0
         artworkImage = nil
+        artworkItem = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -317,6 +323,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         hasFinished = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         artworkImage = nil
+        artworkItem = nil
     }
 
     func dismissError() { errorMessage = nil }
@@ -512,10 +519,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         if let nowPlayingQueueCount {
             info[MPNowPlayingInfoPropertyPlaybackQueueCount] = nowPlayingQueueCount
         }
-        if let artworkImage {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artworkImage.size) { _ in
-                artworkImage
-            }
+        if let artworkItem {
+            info[MPMediaItemPropertyArtwork] = artworkItem
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -566,6 +571,7 @@ final class PlaybackCoordinator: ObservableObject {
     private var isAutoAdvancing = false
     /// 每次用户/自动切歌递增；异步取地址和跨音源兜底只在 token 仍有效时才能落地。
     private var playbackGeneration = 0
+    private var cancellables = Set<AnyCancellable>()
 
     init(player: PlayerEngine, sources: SourceManager, downloads: DownloadManager) {
         self.player = player
@@ -574,6 +580,12 @@ final class PlaybackCoordinator: ObservableObject {
         isShuffle = UserDefaults.standard.bool(forKey: "lx.isShuffle")
         repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "lx.repeatMode") ?? "") ?? .off
         restoreQueue()
+        // 转发播放器状态变化，让依赖 coordinator.isPlaying 的列表行随播放/暂停/缓冲刷新
+        player.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
         player.onPlaybackFinished = { [weak self] in
             guard let self else { return }
             Task { @MainActor in await self.handleTrackEnded() }

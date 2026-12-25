@@ -291,7 +291,7 @@ struct SearchService {
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await LimitedHTTP.data(request, maxBytes: 4 * 1024 * 1024, session: session)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw AppError.message("搜索请求失败（HTTP \(code)）")
@@ -334,7 +334,7 @@ struct SearchService {
             if attempt > 0 {
                 try await Task.sleep(nanoseconds: 800_000_000)
             }
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await LimitedHTTP.data(request, maxBytes: 4 * 1024 * 1024, session: session)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                 throw AppError.message("QQ 音乐搜索请求失败（HTTP \(code)）")
@@ -690,9 +690,11 @@ final class CoverService {
     }
 
     func image(for track: MusicTrack) async -> UIImage? {
-        let key = track.id as NSString
-        if let cached = imageCache.object(forKey: key) { return cached }
+        // 内存缓存键跟随实际图片地址（而不是 track.id）：同一首歌补全封面、下载完成改用本地封面
+        // 或换源替换音源后，必须立即显示新图，不能继续命中旧封面。
         if let local = track.localCoverURL {
+            let key = "local:\(local.path)" as NSString
+            if let cached = imageCache.object(forKey: key) { return cached }
             let loaded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
                 guard let raw = UIImage(contentsOfFile: local.path) else { return nil }
                 return raw.preparingForDisplay() ?? raw
@@ -709,6 +711,8 @@ final class CoverService {
             sourceURL = await coverURL(for: track)
         }
         guard let url = sourceURL else { return nil }
+        let key = "url:\(url.absoluteString)" as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
         let diskKey = CoverDiskCache.key(for: url)
         if let data = await CoverDiskCache.shared.data(for: diskKey),
            let raw = UIImage(data: data) {
@@ -761,7 +765,9 @@ final class CoverService {
         ]
         guard let url = components?.url else { return nil }
         do {
-            let (data, response) = try await session.data(from: url)
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 10
+            let (data, response) = try await LimitedHTTP.data(request, maxBytes: 64 * 1024, session: session)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let text = String(data: data, encoding: .utf8) else {
                 failed[track.id] = Date()
@@ -1008,7 +1014,7 @@ final class ChartService {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await LimitedHTTP.data(request, maxBytes: 4 * 1024 * 1024, session: session)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw AppError.message("排行榜请求失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)）")
         }

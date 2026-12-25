@@ -1187,7 +1187,7 @@ struct SearchPlaylistView: View {
             }
             Spacer(minLength: 8)
 
-            if downloadingID == track.id {
+            if downloadingID == track.id || downloads.isDownloading(track) {
                 ProgressView().controlSize(.small)
             } else if player.current?.id == track.id {
                 NowPlayingBars(isPlaying: player.isPlaying)

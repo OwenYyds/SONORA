@@ -1483,6 +1483,7 @@ struct PlaylistDetailView: View {
     let playlistID: String
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: PlaylistStore
+    @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var sources: SourceManager
@@ -1521,8 +1522,12 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
-        Group {
-            if let playlist, !playlist.tracks.isEmpty {
+        // body 每次求值只计算一次可见条目（下载进度刷新会频繁触发重算），并把队列直接传给行
+        let currentPlaylist = playlist
+        let visible = visibleSaved
+        let queue = visible.map { track(for: $0) }
+        return Group {
+            if let playlist = currentPlaylist, !playlist.tracks.isEmpty {
                 List {
                     Section {
                         // 搜索框随列表滚动：在顶部时可见，向上滚动自然滑出
@@ -1537,13 +1542,13 @@ struct PlaylistDetailView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
 
-                    if visibleSaved.isEmpty {
+                    if visible.isEmpty {
                         ContentUnavailableView.search(text: query)
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                     } else {
-                        ForEach(visibleSaved) { saved in
-                            row(saved, playlistID: playlist.id)
+                        ForEach(visible) { saved in
+                            row(saved, playlistID: playlist.id, queue: queue)
                                 .swipeActions {
                                     Button(role: .destructive) {
                                         store.removeTrack(saved.id, from: playlistID)
@@ -1679,9 +1684,10 @@ struct PlaylistDetailView: View {
 
     // MARK: - 行
 
-    private func row(_ saved: SavedTrack, playlistID: String) -> some View {
+    private func row(_ saved: SavedTrack, playlistID: String, queue: [MusicTrack]) -> some View {
         let track = track(for: saved)
         let isCurrent = coordinator.currentTrack?.id == track.id
+        let canToggle = isCurrent && player.current?.id == track.id
         let downloaded = downloads.isDownloaded(track)
         return HStack(spacing: 12) {
             TrackCover(track: track, size: AM.rowCoverSize, cornerRadius: AM.coverCorner)
@@ -1711,9 +1717,16 @@ struct PlaylistDetailView: View {
 
             Menu {
                 Button {
-                    Task { await coordinator.play(track: track, queue: visibleTracks) }
+                    if canToggle {
+                        player.toggle()
+                    } else {
+                        Task { await coordinator.play(track: track, queue: queue) }
+                    }
                 } label: {
-                    Label("播放", systemImage: "play.fill")
+                    Label(
+                        canToggle && player.isPlaying ? "暂停" : "播放",
+                        systemImage: canToggle && player.isPlaying ? "pause.fill" : "play.fill"
+                    )
                 }
 
                 Button {
@@ -1750,7 +1763,11 @@ struct PlaylistDetailView: View {
             AMHairline().padding(.leading, AM.rowCoverSize + 12)
         }
         .onTapGesture {
-            Task { await coordinator.play(track: track, queue: visibleTracks) }
+            if canToggle {
+                player.toggle()
+            } else {
+                Task { await coordinator.play(track: track, queue: queue) }
+            }
         }
     }
 
@@ -2179,7 +2196,7 @@ struct ChartSongsView: View {
                 } label: {
                     Label(downloads.isDownloaded(track) ? "已下载" : "下载", systemImage: downloads.isDownloaded(track) ? "arrow.down.circle.fill" : "arrow.down.circle")
                 }
-                .disabled(downloads.isDownloaded(track))
+                .disabled(downloads.isDownloaded(track) || downloads.isDownloading(track))
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))

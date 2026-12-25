@@ -111,9 +111,19 @@ final class ArtistArtworkService {
 
     private var memory: [String: URL] = [:]
     private let storageKey = "lx.artistArtwork"
+    /// 内存副本：避免每次 cached(for:) 都从 UserDefaults 反序列化整个字典（最多 300 条）
+    private var storedCache: [String: String]?
     private var stored: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: storageKey) as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: storageKey) }
+        get {
+            if let cached = storedCache { return cached }
+            let loaded = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: String] ?? [:]
+            storedCache = loaded
+            return loaded
+        }
+        set {
+            storedCache = newValue
+            UserDefaults.standard.set(newValue, forKey: storageKey)
+        }
     }
 
     func cached(for name: String) -> URL? {
@@ -833,14 +843,17 @@ struct LibraryArtistsView: View {
     @State private var query = ""
     @State private var openFirst = false
 
-    private var filtered: [(name: String, songs: [LibraryTrack])] {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return snapshot.artists }
-        return snapshot.artists.filter { LibrarySearch.matches(query, fields: [$0.name]) }
+    private func filteredArtists(from artists: [(name: String, songs: [LibraryTrack])]) -> [(name: String, songs: [LibraryTrack])] {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return artists }
+        return artists.filter { LibrarySearch.matches(query, fields: [$0.name]) }
     }
 
     var body: some View {
-        Group {
-            if snapshot.artists.isEmpty {
+        // 分组、排序与过滤每次 body 只做一次（此前多处访问 snapshot.artists / filtered，会反复遍历全部歌曲）
+        let allArtists = snapshot.artists
+        let filtered = filteredArtists(from: allArtists)
+        return Group {
+            if allArtists.isEmpty {
                 ContentUnavailableView("还没有歌手", systemImage: "music.mic")
             } else {
                 List {
@@ -919,14 +932,16 @@ struct LibraryAlbumsView: View {
     @EnvironmentObject private var chrome: BottomChromeModel
     @State private var query = ""
 
-    private var filtered: [(id: String, name: String, artist: String, songs: [LibraryTrack])] {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return snapshot.albums }
-        return snapshot.albums.filter { LibrarySearch.matches(query, fields: [$0.name, $0.artist]) }
+    private func filteredAlbums(from albums: [(id: String, name: String, artist: String, songs: [LibraryTrack])]) -> [(id: String, name: String, artist: String, songs: [LibraryTrack])] {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return albums }
+        return albums.filter { LibrarySearch.matches(query, fields: [$0.name, $0.artist]) }
     }
 
     var body: some View {
-        Group {
-            if snapshot.albums.isEmpty {
+        let allAlbums = snapshot.albums
+        let filtered = filteredAlbums(from: allAlbums)
+        return Group {
+            if allAlbums.isEmpty {
                 ContentUnavailableView("还没有专辑", systemImage: "square.stack")
             } else {
                 List {

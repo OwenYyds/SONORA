@@ -94,6 +94,11 @@ final class LXSourceRuntime: @unchecked Sendable {
                     continuation.resume(throwing: AppError.message("音源已释放"))
                     return
                 }
+                // 已初始化完成：直接返回缓存结果，不占用 loadContinuation（否则后续 load 会误报“正在加载中”，deinit 还会二次 resume）
+                if let info = self.initInfo {
+                    continuation.resume(returning: info)
+                    return
+                }
                 self.stateLock.lock()
                 let dead = self.isDead
                 let busy = self.loadContinuation != nil
@@ -103,10 +108,6 @@ final class LXSourceRuntime: @unchecked Sendable {
                 self.stateLock.unlock()
                 if dead {
                     continuation.resume(throwing: AppError.message("音源无响应，请重新加载音源"))
-                    return
-                }
-                if let info = self.initInfo {
-                    continuation.resume(returning: info)
                     return
                 }
                 if busy {
@@ -227,6 +228,8 @@ final class LXSourceRuntime: @unchecked Sendable {
     private func timeoutRequest(_ requestKey: String, isPayload: Bool) {
         stateLock.lock()
         let timeout = requestTimeouts.removeValue(forKey: requestKey)
+        // 超时后不再等待响应，顺手取消仍在跑的下载任务，避免后台继续占用连接与内存
+        let task = urlTasks.removeValue(forKey: requestKey)
         let payloadContinuation: CheckedContinuation<[String: Any], Error>? = isPayload
             ? pendingPayloadRequests.removeValue(forKey: requestKey)
             : nil
@@ -237,6 +240,7 @@ final class LXSourceRuntime: @unchecked Sendable {
         let generation = probeGeneration
         stateLock.unlock()
         timeout?.cancel()
+        task?.cancel()
         payloadContinuation?.resume(throwing: AppError.message("歌词请求超时"))
         urlContinuation?.resume(throwing: AppError.message("音源请求超时"))
 

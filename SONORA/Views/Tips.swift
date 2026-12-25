@@ -17,6 +17,8 @@ final class TipCenter: ObservableObject {
 
     @Published private(set) var current: Tip?
     private var dismissTask: Task<Void, Never>?
+    /// 确认框展示期间到达的普通提示：暂存到用户处理完确认框后再展示，避免确认框被静默覆盖
+    private var deferredTip: (tip: Tip, seconds: Double?)?
 
     private init() {}
 
@@ -57,12 +59,25 @@ final class TipCenter: ObservableObject {
     func dismiss() {
         dismissTask?.cancel()
         dismissTask = nil
+        let deferred = deferredTip
+        deferredTip = nil
         withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
             current = nil
+        }
+        if let deferred {
+            present(deferred.tip, autoDismissAfter: deferred.seconds)
         }
     }
 
     private func present(_ tip: Tip, autoDismissAfter seconds: Double?) {
+        // 确认框需要用户明确选择：普通提示先暂存，不打断
+        if current?.confirmTitle != nil, tip.confirmTitle == nil {
+            deferredTip = (tip, seconds)
+            return
+        }
+        if tip.confirmTitle != nil {
+            deferredTip = nil
+        }
         dismissTask?.cancel()
         // 相同内容的普通提示已在展示时只续期、不重复弹出，避免出现“两个相同 TIPS”
         if current?.text == tip.text, current?.confirmTitle == nil, tip.confirmTitle == nil {

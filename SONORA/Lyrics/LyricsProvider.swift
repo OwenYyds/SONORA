@@ -389,7 +389,7 @@ enum LyricProvider {
     private static func request(_ url: URL, headers: [String: String] = [:]) async throws -> Data {
         var request = URLRequest(url: url)
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await LimitedHTTP.data(request, maxBytes: 4 * 1024 * 1024, session: session)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw AppError.message("歌词请求失败")
         }

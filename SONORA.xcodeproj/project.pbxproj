@@ -32,10 +32,22 @@
 		AA000000000000000000021D /* KaraokeLyricsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000011F /* KaraokeLyricsView.swift */; };
 		AA000000000000000000021E /* AudioEnergyAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000120 /* AudioEnergyAnalyzer.swift */; };
 		AA000000000000000000021F /* ReactiveBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000121 /* ReactiveBackgroundView.swift */; };
+		AA0000000000000000000220 /* LimitedHTTPLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000122 /* LimitedHTTPLoaderTests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AA0000000000000000000023 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0000000000000000000004;
+			remoteInfo = SONORA;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000005 /* SONORA.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SONORA.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000009 /* SONORATests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SONORATests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000101 /* SONORAApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SONORAApp.swift; sourceTree = "<group>"; };
 		AA0000000000000000000102 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		AA0000000000000000000103 /* SearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchService.swift; sourceTree = "<group>"; };
@@ -62,10 +74,18 @@
 		AA000000000000000000011F /* KaraokeLyricsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KaraokeLyricsView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000120 /* AudioEnergyAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEnergyAnalyzer.swift; sourceTree = "<group>"; };
 		AA0000000000000000000121 /* ReactiveBackgroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReactiveBackgroundView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000122 /* LimitedHTTPLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LimitedHTTPLoaderTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		AA0000000000000000000007 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000021 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -88,6 +108,7 @@
 				AA0000000000000000000016 /* Resources */,
 				AA0000000000000000000113 /* Assets.xcassets */,
 				AA0000000000000000000003 /* Products */,
+				AA0000000000000000000018 /* SONORATests */,
 			);
 			path = SONORA;
 			sourceTree = "<group>";
@@ -96,9 +117,18 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000005 /* SONORA.app */,
+				AA0000000000000000000009 /* SONORATests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
+		};
+		AA0000000000000000000018 /* SONORATests */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000122 /* LimitedHTTPLoaderTests.swift */,
+			);
+			path = SONORATests;
+			sourceTree = SOURCE_ROOT;
 		};
 		AA0000000000000000000010 /* App */ = {
 			isa = PBXGroup;
@@ -201,6 +231,24 @@
 			productReference = AA0000000000000000000005 /* SONORA.app */;
 			productType = "com.apple.product-type.application";
 		};
+		AA0000000000000000000019 /* SONORATests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000038 /* Build configuration list for PBXNativeTarget "SONORATests" */;
+			buildPhases = (
+				AA0000000000000000000020 /* Sources */,
+				AA0000000000000000000021 /* Frameworks */,
+				AA0000000000000000000022 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA0000000000000000000024 /* PBXTargetDependency */,
+			);
+			name = SONORATests;
+			productName = SONORATests;
+			productReference = AA0000000000000000000009 /* SONORATests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -212,6 +260,10 @@
 				TargetAttributes = {
 					AA0000000000000000000004 = {
 						CreatedOnToolsVersion = 27.0;
+					};
+					AA0000000000000000000019 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = AA0000000000000000000004;
 					};
 				};
 			};
@@ -230,6 +282,7 @@
 			projectRoot = "";
 			targets = (
 				AA0000000000000000000004 /* SONORA */,
+				AA0000000000000000000019 /* SONORATests */,
 			);
 		};
 /* End PBXProject section */
@@ -241,6 +294,13 @@
 			files = (
 				AA0000000000000000000210 /* LXUserAPI.js in Resources */,
 				AA0000000000000000000211 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000022 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -277,7 +337,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000020 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000220 /* LimitedHTTPLoaderTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AA0000000000000000000024 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0000000000000000000004 /* SONORA */;
+			targetProxy = AA0000000000000000000023 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		AA0000000000000000000032 /* Debug */ = {
@@ -385,7 +461,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = A4B6B8P2BS;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -395,7 +471,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.owen.SONORA;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -411,7 +487,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = A4B6B8P2BS;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -421,13 +497,51 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.owen.SONORA;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		AA0000000000000000000036 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 15;
+				DEVELOPMENT_TEAM = A4B6B8P2BS;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.2.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.owen.SONORATests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SONORA.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SONORA";
+			};
+			name = Debug;
+		};
+		AA0000000000000000000037 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 15;
+				DEVELOPMENT_TEAM = A4B6B8P2BS;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.2.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.owen.SONORATests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SONORA.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SONORA";
 			};
 			name = Release;
 		};
@@ -448,6 +562,15 @@
 			buildConfigurations = (
 				AA0000000000000000000034 /* Debug */,
 				AA0000000000000000000035 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000038 /* Build configuration list for PBXNativeTarget "SONORATests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000036 /* Debug */,
+				AA0000000000000000000037 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

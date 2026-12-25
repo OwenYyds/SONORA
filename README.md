@@ -8,7 +8,7 @@
 
 原生界面 · Apple Music 风格 · 多平台搜索 · 无 Electron / 无 React Native
 
-[![Version](https://img.shields.io/badge/Version-1.2.0-red)](https://github.com/OwenYyds/SONORA/releases)
+[![Version](https://img.shields.io/badge/Version-1.2.1-red)](https://github.com/OwenYyds/SONORA/releases)
 [![Release](https://img.shields.io/github/v/release/OwenYyds/SONORA?label=Release)](https://github.com/OwenYyds/SONORA/releases)
 [![Platform](https://img.shields.io/badge/Platform-iOS%2027%2B-black?logo=apple)](https://developer.apple.com/ios/)
 [![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)](https://swift.org)
@@ -267,7 +267,7 @@ SONORA/
 │   └── Assets.xcassets
 ├── LICENSE                             # Apache-2.0
 ├── docs/
-│   ├── releases/                       # 版本更新日志（1.0.8 ~ 1.2.0）
+│   ├── releases/                       # 版本更新日志（1.0.8 ~ 1.2.1）
 │   └── screenshots/                    # README 截图（900 宽 JPEG）
 └── README.md
 ```

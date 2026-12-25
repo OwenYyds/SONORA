@@ -327,11 +327,13 @@ struct PlayerView: View {
             let blurred = ciImage.clampedToExtent()
                 .applyingGaussianBlur(sigma: 9)
                 .cropped(to: ciImage.extent)
-            let context = CIContext(options: [.useSoftwareRenderer: false])
-            guard let cgImage = context.createCGImage(blurred, from: blurred.extent) else { return nil }
+            guard let cgImage = blurContext.createCGImage(blurred, from: blurred.extent) else { return nil }
             return UIImage(cgImage: cgImage)
         }.value
     }
+
+    /// CIContext 创建代价高且线程安全（可跨线程复用），切歌时不再每次新建
+    nonisolated private static let blurContext = CIContext(options: [.useSoftwareRenderer: false])
 
     // MARK: - 背景
 

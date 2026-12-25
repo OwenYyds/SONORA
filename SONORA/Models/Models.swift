@@ -346,32 +346,153 @@ enum LimitedHTTP {
     static func data(_ request: URLRequest, maxBytes: Int, session: URLSession = .shared) async throws -> (Data, URLResponse) {
         var request = request
         if request.timeoutInterval <= 0 { request.timeoutInterval = 15 }
-        let (bytes, response) = try await session.bytes(for: request)
-        if let http = response as? HTTPURLResponse, http.expectedContentLength > Int64(maxBytes) {
-            throw AppError.message("响应内容过大")
+        return try await LimitedHTTPLoader.shared.load(request, maxBytes: maxBytes, session: session)
+    }
+}
+
+/// 按 URLSession 原始数据块接收响应，超过上限立刻取消任务。
+/// `session.bytes(for:)` 只能逐字节异步迭代，4MB~20MB 的封面 / 歌词 / 搜索响应会白白消耗大量 CPU；
+/// 这里通过 delegate 直接拿数据块，同时保留 maxBytes 上限与取消语义。
+private final class LimitedHTTPLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let shared = LimitedHTTPLoader()
+
+    private final class MirrorEntry {
+        weak var original: URLSession?
+        let mirror: URLSession
+
+        init(original: URLSession, mirror: URLSession) {
+            self.original = original
+            self.mirror = mirror
         }
+    }
+
+    /// 用引用类型存放累积数据：struct 从字典取出再写回会触发 Data 的写时复制，
+    /// 每收到一块数据都整段拷贝一次（O(n²)），引用类型可以让 append 始终原地进行。
+    private final class Transfer {
+        let maxBytes: Int
         var data = Data()
-        data.reserveCapacity(min(maxBytes, 256 * 1024))
-        // 每字节直接 append 到 Data 开销较大，先按 64KB 批量收集再合并
-        var chunk: [UInt8] = []
-        chunk.reserveCapacity(64 * 1024)
-        for try await byte in bytes {
-            chunk.append(byte)
-            if chunk.count >= 64 * 1024 {
-                if data.count + chunk.count > maxBytes {
-                    throw AppError.message("响应内容过大")
+        var response: URLResponse?
+        let continuation: CheckedContinuation<(Data, URLResponse), Error>
+
+        init(maxBytes: Int, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+            self.maxBytes = maxBytes
+            self.continuation = continuation
+        }
+    }
+
+    private let lock = NSLock()
+    /// 以 URLSessionTask 对象地址为键：不同镜像会话的 taskIdentifier 会重复，不能用作键
+    private var transfers: [ObjectIdentifier: Transfer] = [:]
+    private var mirrors: [ObjectIdentifier: MirrorEntry] = [:]
+    private let delegateQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.owen.limitedhttp"
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
+    func load(_ request: URLRequest, maxBytes: Int, session: URLSession) async throws -> (Data, URLResponse) {
+        let mirror = mirrorSession(for: session)
+        let task = mirror.dataTask(with: request)
+        let key = ObjectIdentifier(task)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, URLResponse), Error>) in
+                lock.lock()
+                transfers[key] = Transfer(maxBytes: maxBytes, continuation: continuation)
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// 每个原始 session 对应一个带 delegate 的镜像会话，复用其配置（超时、缓存策略、Cookie 设置）
+    private func mirrorSession(for session: URLSession) -> URLSession {
+        let key = ObjectIdentifier(session)
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry = mirrors[key], entry.original === session {
+            return entry.mirror
+        }
+        let mirror = URLSession(configuration: session.configuration, delegate: self, delegateQueue: delegateQueue)
+        mirrors[key] = MirrorEntry(original: session, mirror: mirror)
+        return mirror
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let key = ObjectIdentifier(dataTask)
+        var tooLarge = false
+        lock.lock()
+        if let transfer = transfers[key] {
+            if response.expectedContentLength > Int64(transfer.maxBytes) {
+                tooLarge = true
+            } else {
+                transfer.response = response
+            }
+        }
+        lock.unlock()
+        if tooLarge {
+            fail(key, error: AppError.message("响应内容过大"))
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let key = ObjectIdentifier(dataTask)
+        var tooLarge = false
+        lock.lock()
+        if let transfer = transfers[key] {
+            if transfer.data.count + data.count > transfer.maxBytes {
+                tooLarge = true
+            } else {
+                if transfer.data.isEmpty {
+                    transfer.data.reserveCapacity(min(transfer.maxBytes, 256 * 1024))
                 }
-                data.append(contentsOf: chunk)
-                chunk.removeAll(keepingCapacity: true)
+                transfer.data.append(data)
             }
         }
-        if !chunk.isEmpty {
-            if data.count + chunk.count > maxBytes {
-                throw AppError.message("响应内容过大")
-            }
-            data.append(contentsOf: chunk)
+        lock.unlock()
+        if tooLarge {
+            fail(key, error: AppError.message("响应内容过大"))
+            dataTask.cancel()
         }
-        return (data, response)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let key = ObjectIdentifier(task)
+        lock.lock()
+        let transfer = transfers.removeValue(forKey: key)
+        lock.unlock()
+        guard let transfer else { return }
+        if let error {
+            // 与 AsyncBytes 的取消语义保持一致：调用方用 `catch is CancellationError` 忽略主动取消
+            if let urlError = error as? URLError, urlError.code == .cancelled {
+                transfer.continuation.resume(throwing: CancellationError())
+            } else {
+                transfer.continuation.resume(throwing: error)
+            }
+            return
+        }
+        guard let response = transfer.response else {
+            transfer.continuation.resume(throwing: URLError(.badServerResponse))
+            return
+        }
+        transfer.continuation.resume(returning: (transfer.data, response))
+    }
+
+    private func fail(_ key: ObjectIdentifier, error: Error) {
+        lock.lock()
+        let continuation = transfers.removeValue(forKey: key)?.continuation
+        lock.unlock()
+        continuation?.resume(throwing: error)
     }
 }
 
